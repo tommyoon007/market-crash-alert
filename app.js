@@ -89,7 +89,7 @@ const INDICATORS = [
         unit: "",
         decimals: 2,
         group: "market",
-        weight: 40,
+        weight: 35,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED · CBOE",
@@ -132,7 +132,7 @@ const INDICATORS = [
         unit: "",
         decimals: 1,
         group: "market",
-        weight: 25,
+        weight: 30,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo",
@@ -153,7 +153,7 @@ const INDICATORS = [
         unit: "",
         decimals: 2,
         group: "financial",
-        weight: 40,
+        weight: 30,
         frequency: "주간",
         staleAfterDays: 10,
         sourceMeaning: "금리·신용·주식시장 등 여러 금융 변수를 종합한 지수입니다. 0은 장기 평균 수준, 양수는 평균보다 긴축적인 금융여건, 음수는 평균보다 완화적인 여건을 뜻합니다.",
@@ -173,7 +173,7 @@ const INDICATORS = [
         unit: "bp",
         decimals: 1,
         group: "financial",
-        weight: 35,
+        weight: 30,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -194,7 +194,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 1,
         group: "financial",
-        weight: 25,
+        weight: 40,
         frequency: "주간",
         staleAfterDays: 12,
         source: "FRED 파생",
@@ -274,10 +274,10 @@ const INDICATORS = [
 ];
 
 const GROUP_CONFIG = {
-    credit: { label: "신용 위험", weight: 32 },
-    market: { label: "시장 스트레스", weight: 22 },
-    financial: { label: "금융여건", weight: 16 },
-    recession: { label: "경기침체 신호", weight: 30 }
+    credit: { label: "신용 위험", weight: 34 },
+    market: { label: "시장 스트레스", weight: 24 },
+    financial: { label: "금융여건", weight: 22 },
+    recession: { label: "경기침체 신호", weight: 20 }
 };
 
 /*
