@@ -10,10 +10,12 @@
   - FRED 연준 순유동성 3종 (WALCL, WTREGEN, RRPONTSYD) — 13주 변화율 재료
   - FRED 투자등급 OAS(BAMLC0A0CM), 10년 실질금리(DFII10)
   - Yahoo Finance chart (^GSPC, KRE) — S&P 500 200일선 이격률, 지역은행 20일 변화율 재료
+  - Yahoo Finance chart (HYG) — 하이일드 채권 ETF 20관측치 변화율(신용 시차 보완)
   - 파생: HY OAS 20관측치 변화, CCC-HY 격차, VIX 기간구조(VIX3M/VIX),
     SOFR-IORB 스프레드(bp)와 그 5관측치 이동평균,
     연준 순유동성(WALCL − TGA − ON RRP) 13관측치 변화율,
-    S&P 500 200관측치 이격률(%), KRE 20관측치 변화율(%)
+    S&P 500 200관측치 이격률(%), KRE 20관측치 변화율(%),
+    HYG 20관측치 변화율(%)
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
@@ -88,6 +90,7 @@ YAHOO_SYMBOLS = {
     "MOVE": "%5EMOVE",
     "SP500": "%5EGSPC",
     "KRE": "KRE",
+    "HYG": "HYG",
 }
 # MOVE는 2002년부터 일간 이력이 있으므로 보정에 쓸 만큼 긴 구간을 받는다.
 MOVE_RANGE = "25y"
@@ -99,6 +102,11 @@ SP500_MIN_OBSERVATIONS = 2000
 KRE_RANGE = "25y"
 KRE_CHG_STEP = 20
 KRE_MIN_OBSERVATIONS = 2000
+# HYG(하이일드 채권 ETF)는 2007년 상장 이후 전 구간을 받는다.
+# FRED HY OAS가 1~2영업일 늦게 나오는 시차를 당일 종가로 메우는 재료다.
+HYG_RANGE = "25y"
+HYG_CHG_STEP = 20
+HYG_MIN_OBSERVATIONS = 2000
 
 # 연준 순유동성 재료: FRED ID, 요구 최소 관측치(백만/십억 달러 단위가 섞여 있다).
 # WALCL·WTREGEN은 백만 달러, RRPONTSYD는 십억 달러.
@@ -638,6 +646,7 @@ def main():
     yahoo_price_sources = (
         ("SP500", SP500_RANGE, SP500_MIN_OBSERVATIONS),
         ("KRE", KRE_RANGE, KRE_MIN_OBSERVATIONS),
+        ("HYG", HYG_RANGE, HYG_MIN_OBSERVATIONS),
     )
     for name, rng, minimum in yahoo_price_sources:
         time.sleep(0.4)
@@ -684,6 +693,12 @@ def main():
     if kre:
         collected["KRE_CHG20"] = derived_pct_change(kre, KRE_CHG_STEP)
         sources["KRE_CHG20"] = f"Yahoo 파생 (KRE {KRE_CHG_STEP}관측치 변화율)"
+
+    # HYG는 FRED 신용스프레드보다 1~2영업일 빠른 당일 종가 흐름을 준다.
+    hyg = collected.get("HYG", {})
+    if hyg:
+        collected["HYG_CHG20"] = derived_pct_change(hyg, HYG_CHG_STEP)
+        sources["HYG_CHG20"] = f"Yahoo 파생 (HYG {HYG_CHG_STEP}관측치 변화율)"
 
     # SOFR - IORB: 정책금리(IORB) 대비 익일물 자금조달 금리(SOFR)의 격차.
     # 양수로 벌어지면 자금시장에 유동성 수요가 몰린다는 뜻이다. 월말·분기말
@@ -749,6 +764,7 @@ def main():
         "NET_LIQ_CHG13",
         "SP500_200MA_GAP",
         "KRE_CHG20",
+        "HYG_CHG20",
     ):
         series = collected.get(derived_id) or existing_series(existing, derived_id)
         if series:
@@ -823,7 +839,7 @@ def main():
             message = f"연준 순유동성 13주 변화: 최신 관측일이 {age}일 전 ({max(net_liq_series)})"
             warnings.append(message)
             print(f"[WARN] {message}")
-    for derived_id, label in (("SP500_200MA_GAP", "S&P 500 200일선 이격률"), ("KRE_CHG20", "KRE 20일 변화율")):
+    for derived_id, label in (("SP500_200MA_GAP", "S&P 500 200일선 이격률"), ("KRE_CHG20", "KRE 20일 변화율"), ("HYG_CHG20", "HYG 20일 변화율")):
         price_series = collected.get(derived_id) or {}
         if not price_series:
             continue

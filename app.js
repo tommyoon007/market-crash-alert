@@ -6,7 +6,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "credit",
-        weight: 24,
+        weight: 20,
         frequency: "일간",
         staleAfterDays: 3,
         sourceMeaning: "투자부적격 등급 회사채의 국채 대비 추가 금리입니다. 값이 오르면 시장이 기업 부도 위험에 더 높은 보상을 요구한다는 뜻입니다.",
@@ -26,7 +26,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "credit",
-        weight: 14,
+        weight: 12,
         frequency: "일간",
         staleAfterDays: 3,
         sourceMeaning: "신용등급이 가장 낮은 CCC급 이하 회사채의 추가 금리입니다. HY OAS보다 취약기업의 자금조달 스트레스에 민감할 수 있습니다.",
@@ -46,7 +46,7 @@ const INDICATORS = [
         unit: "%p",
         decimals: 2,
         group: "credit",
-        weight: 24,
+        weight: 22,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -68,7 +68,7 @@ const INDICATORS = [
         unit: "%p",
         decimals: 2,
         group: "credit",
-        weight: 20,
+        weight: 18,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -89,7 +89,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "credit",
-        weight: 18,
+        weight: 16,
         frequency: "일간",
         staleAfterDays: 3,
         sourceMeaning: "투자등급(우량) 회사채가 국채보다 얼마나 높은 금리를 주는지 나타냅니다. 하이일드보다 움직임이 완만하지만, 우량 대기업의 조달 금리까지 벌어지기 시작하면 신용 경색이 넓게 퍼지고 있다는 신호입니다. 위기 초기에 하이일드보다 먼저 움직이는 경우가 있습니다.",
@@ -100,6 +100,29 @@ const INDICATORS = [
             { min: 1.45, score: 2, status: "caution", label: "주의", range: "1.45% 이상 ~ 1.90% 미만", meaning: "평상시보다 우량 기업의 조달 부담이 커진 구간입니다." },
             { min: 1.1, score: 1, status: "safe", label: "보통", range: "1.10% 이상 ~ 1.45% 미만", meaning: "상대적으로 보통 수준이나 추세를 함께 봐야 합니다." },
             { min: null, score: 0, status: "verylow", label: "낮음", range: "1.10% 미만", meaning: "우량 기업 신용스프레드가 낮은 구간입니다." }
+        ]
+    },
+    {
+        name: "HYG 20일 변화",
+        id: "HYG_CHG20",
+        description: "미국 하이일드 채권 ETF(HYG)의 20관측치 변화율",
+        unit: "%",
+        decimals: 2,
+        group: "credit",
+        weight: 12,
+        frequency: "일간",
+        staleAfterDays: 3,
+        source: "Yahoo HYG 파생",
+        inverse: true,
+        noMomentum: true,
+        sourceMeaning: "HY OAS 같은 FRED 신용스프레드는 1~2영업일 늦게 발표됩니다. HYG는 하이일드 회사채를 담은 ETF라 당일 종가까지 바로 반영되므로, 스프레드 발표 전에 생긴 크레딧 충격을 그날 안에 보여 줍니다. 가격이 20관측치 전보다 하락할수록 신용 위험이 커진 것으로 봅니다.",
+        bands: [
+            { max: -8, score: 5, status: "extreme", label: "급락", range: "-8.00% 이하", meaning: "하이일드 채권 가격이 한 달 만에 8% 넘게 무너져 신용시장이 위기 수준으로 반응한 구간입니다." },
+            { max: -5, score: 4, status: "danger", label: "고위험", range: "-8.00% 초과 ~ -5.00% 이하", meaning: "신용 경색 우려로 하이일드 채권이 뚜렷하게 팔리는 구간입니다." },
+            { max: -3.5, score: 3, status: "warning", label: "하락 경계", range: "-5.00% 초과 ~ -3.50% 이하", meaning: "평소보다 큰 폭의 하락으로 크레딧 스트레스가 시작되는지 볼 구간입니다." },
+            { max: -2, score: 2, status: "caution", label: "주의", range: "-3.50% 초과 ~ -2.00% 이하", meaning: "하이일드 채권 가격이 평소 범위를 벗어나 약해지는 구간입니다." },
+            { max: -0.5, score: 1, status: "safe", label: "보통", range: "-2.00% 초과 ~ -0.50% 이하", meaning: "완만한 조정 범위로, 스프레드 지표와 함께 해석해야 합니다." },
+            { max: null, score: 0, status: "verylow", label: "낮음", range: "-0.50% 초과", meaning: "하이일드 채권 가격이 보합이거나 올라 신용 스트레스가 낮은 구간입니다." }
         ]
     },
     {
@@ -376,7 +399,7 @@ const RISK_MODEL = {
     percentileWeight: 0.45,
     percentileLow: 0.60,
     percentileHigh: 0.95,
-    momentumWeight: 0.10,
+    momentumWeight: 0.18,
     momentumCap: 2.5,
     momentumSteps: [
         { step: 5, weight: 0.50 },
@@ -2476,7 +2499,7 @@ function renderRiskPanel() {
                     전체 가중치: 신용 32% · 시장 스트레스 22% · 금융여건 16% · 경기침체 신호 30%.
                     지표별 점수는 절대 임계 구간의 0~5점이며, 전체 위험지수는 여기에
                     5~20년 이력 백분위를 45% 비중으로 더한 기본 점수에
-                    5·20관측치 변화 속도로 최대 ±25%를 가감해 만듭니다.
+                    5·20관측치 변화 속도로 최대 ±45%를 가감해 만듭니다.
                     과거 데이터로 정식 백테스트한 예측모형이 아닌 휴리스틱 조기경보 점수입니다.
                 </div>
             </div>

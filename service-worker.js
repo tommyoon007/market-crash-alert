@@ -1,4 +1,4 @@
-const CACHE_NAME = "market-crash-alert-v12";
+const CACHE_NAME = "market-crash-alert-v13";
 
 /*
    캐시 키는 쿼리스트링(?v=, ?t=)을 뗀 주소로 통일한다.
