@@ -8,14 +8,22 @@
   - Yahoo Finance chart (^VIX, ^VIX3M) — 당일 종가 보강
   - Yahoo Finance chart (^MOVE) — 채권 변동성 지수 20년 일간 종가
   - FRED 연준 순유동성 3종 (WALCL, WTREGEN, RRPONTSYD) — 13주 변화율 재료
+  - FRED 투자등급 OAS(BAMLC0A0CM), 10년 실질금리(DFII10)
+  - Yahoo Finance chart (^GSPC, KRE) — S&P 500 200일선 이격률, 지역은행 20일 변화율 재료
   - 파생: HY OAS 20관측치 변화, CCC-HY 격차, VIX 기간구조(VIX3M/VIX),
     SOFR-IORB 스프레드(bp)와 그 5관측치 이동평균,
-    연준 순유동성(WALCL − TGA − ON RRP) 13관측치 변화율
+    연준 순유동성(WALCL − TGA − ON RRP) 13관측치 변화율,
+    S&P 500 200관측치 이격률(%), KRE 20관측치 변화율(%)
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
   - 한 소스가 실패하면 그 시리즈만 기존 data.json 값을 유지한다.
   - 백분위 보정값(calibration)은 긴 이력으로 먼저 계산하고, 저장 이력은 5년으로 자른다.
+
+진단용 환경 변수 (기본값은 배포 동작을 바꾸지 않는다)
+  - FRED_HISTORY_START=YYYY-MM-DD: 모든 FRED 시리즈를 그 날짜부터 받는다.
+  - HISTORY_KEEP_YEARS=N: 저장 이력을 N년으로 늘린다(장기 백테스트용).
+  - DATA_JSON_PATH=경로: 결과를 다른 파일에 쓴다(스냅숏은 쓰지 않는다).
 """
 
 import bisect
@@ -49,7 +57,16 @@ FRED_SERIES = [
     ("10Y - 2Y", "T10Y2Y", "recession", 6),
     ("Sahm Rule", "SAHMREALTIME", "recession", 75),
     ("10Y - 3M", "T10Y3M", "recession", 6),
+    ("IG OAS", "BAMLC0A0CM", "credit", 6),
+    ("10Y 실질금리", "DFII10", "financial", 6),
 ]
+
+# 새로 넣은 지표는 가능한 한 긴 이력으로 받아 보정 구간을 넓힌다.
+# (ICE BofA OAS는 FRED가 최근 3년만 제공하므로 IG OAS는 3년으로 잘린다.)
+FRED_LONG_START = {
+    "BAMLC0A0CM": "1996-01-01",
+    "DFII10": "2003-01-01",
+}
 
 # 단기 유동성 스프레드 재료: (FRED ID, 요구 최소 관측치)
 # IORB는 2021-07-29부터, IOER는 2021-07-28까지 제공되므로 둘을 이어 붙인다.
@@ -69,10 +86,19 @@ YAHOO_SYMBOLS = {
     "VIX": "%5EVIX",
     "VIX3M": "%5EVIX3M",
     "MOVE": "%5EMOVE",
+    "SP500": "%5EGSPC",
+    "KRE": "KRE",
 }
 # MOVE는 2002년부터 일간 이력이 있으므로 보정에 쓸 만큼 긴 구간을 받는다.
 MOVE_RANGE = "25y"
 MOVE_MIN_OBSERVATIONS = 2000
+# S&P 500은 200일선 계산에 1년치가 더 필요하고, KRE는 2006년 상장 이후 전 구간을 받는다.
+SP500_RANGE = "25y"
+SP500_200MA_WINDOW = 200
+SP500_MIN_OBSERVATIONS = 2000
+KRE_RANGE = "25y"
+KRE_CHG_STEP = 20
+KRE_MIN_OBSERVATIONS = 2000
 
 # 연준 순유동성 재료: FRED ID, 요구 최소 관측치(백만/십억 달러 단위가 섞여 있다).
 # WALCL·WTREGEN은 백만 달러, RRPONTSYD는 십억 달러.
@@ -126,15 +152,16 @@ def to_float(raw):
 # 소스별 수집: {date(ISO): value}
 # --------------------------------------------------------------------------
 
-def fetch_fred_api(series_id, api_key):
-    params = urllib.parse.urlencode(
-        {
-            "series_id": series_id,
-            "api_key": api_key,
-            "file_type": "json",
-            "sort_order": "asc",
-        }
-    )
+def fetch_fred_api(series_id, api_key, start=None):
+    query = {
+        "series_id": series_id,
+        "api_key": api_key,
+        "file_type": "json",
+        "sort_order": "asc",
+    }
+    if start:
+        query["observation_start"] = start
+    params = urllib.parse.urlencode(query)
     raw = http_get("https://api.stlouisfed.org/fred/series/observations?" + params)
     payload = json.loads(raw.decode("utf-8"))
     if not isinstance(payload, dict) or "observations" not in payload:
@@ -148,14 +175,17 @@ def fetch_fred_api(series_id, api_key):
     return series, "FRED API"
 
 
-def fetch_fred(series_id, api_key):
+def fetch_fred(series_id, api_key, start=None):
     if api_key:
         try:
-            return fetch_fred_api(series_id, api_key)
+            return fetch_fred_api(series_id, api_key, start)
         except Exception as error:  # noqa: BLE001 - API 실패 시 공개 CSV로 대체
             print(f"[WARN] FRED API 실패({series_id}): {error} → fredgraph CSV로 재시도")
 
-    raw = http_get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}")
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+    if start:
+        url += f"&cosd={start}"
+    raw = http_get(url)
     text = raw.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text))
     rows = list(reader)
@@ -396,6 +426,38 @@ def derived_moving_average(series, window):
     }
 
 
+def derived_gap_to_average(series, window):
+    """종가가 window개 이동평균에서 몇 % 떨어져 있는지. (종가/이평선 - 1) * 100.
+
+    이평선 아래로 깊게 빠질수록 큰 음수가 된다.
+    """
+    days = sorted(series)
+    if len(days) < window:
+        return {}
+    result = {}
+    for index in range(window - 1, len(days)):
+        average = statistics.fmean(
+            series[days[order]]
+            for order in range(index - window + 1, index + 1)
+        )
+        if average:
+            result[days[index]] = (series[days[index]] / average - 1) * 100.0
+    return result
+
+
+def derived_pct_change(series, step):
+    """관측치 step개 전 대비 변화율(%). 주가처럼 단위가 큰 시계열에 쓴다."""
+    days = sorted(series)
+    if len(days) <= step:
+        return {}
+    result = {}
+    for index in range(step, len(days)):
+        base = series[days[index - step]]
+        if base:
+            result[days[index]] = (series[days[index]] / base - 1) * 100.0
+    return result
+
+
 # --------------------------------------------------------------------------
 # 조립
 # --------------------------------------------------------------------------
@@ -438,9 +500,16 @@ def trim(series, cutoff):
 
 def main():
     repo_root = os.path.dirname(os.path.abspath(__file__))
-    data_path = os.path.join(repo_root, "data.json")
+    output_override = (os.environ.get("DATA_JSON_PATH") or "").strip()
+    data_path = output_override or os.path.join(repo_root, "data.json")
     existing = load_existing(data_path)
     api_key = (os.environ.get("FRED_API_KEY") or "").strip()
+
+    history_years = HISTORY_KEEP_YEARS
+    override_years = (os.environ.get("HISTORY_KEEP_YEARS") or "").strip()
+    if override_years.isdigit() and int(override_years) > 0:
+        history_years = int(override_years)
+    fred_start_override = (os.environ.get("FRED_HISTORY_START") or "").strip()
 
     collected = {}
     sources = {}
@@ -449,13 +518,17 @@ def main():
     # 1) FRED
     for name, series_id, group, max_delay in FRED_SERIES:
         time.sleep(0.4)
+        start = fred_start_override or FRED_LONG_START.get(series_id)
         try:
-            series, source = fetch_fred(series_id, api_key)
+            series, source = fetch_fred(series_id, api_key, start)
             if len(series) < 100:
                 raise RuntimeError(f"{series_id}: 관측치 {len(series)}개로 너무 적음")
             collected[series_id] = series
             sources[series_id] = source
-            print(f"[FRED] {name} ({series_id}): {len(series)}건, 최신 {max(series)}")
+            print(
+                f"[FRED] {name} ({series_id}): {len(series)}건, "
+                f"{min(series)}~{max(series)}"
+            )
         except Exception as error:  # noqa: BLE001
             fallback = existing_series(existing, series_id)
             if fallback:
@@ -561,6 +634,31 @@ def main():
             warnings.append(f"MOVE 수집 실패({error}); 값 없음")
             print(f"[WARN] MOVE 수집 실패, 기존 값도 없음: {error}")
 
+    # 2-3) S&P 500·지역은행 ETF(KRE): 주가 기반 선행 지표 재료
+    yahoo_price_sources = (
+        ("SP500", SP500_RANGE, SP500_MIN_OBSERVATIONS),
+        ("KRE", KRE_RANGE, KRE_MIN_OBSERVATIONS),
+    )
+    for name, rng, minimum in yahoo_price_sources:
+        time.sleep(0.4)
+        try:
+            series, _ = fetch_yahoo(name, rng=rng)
+            if len(series) < minimum:
+                raise RuntimeError(f"{name}: 관측치 {len(series)}개로 너무 적음")
+            collected[name] = series
+            sources[name] = f"Yahoo ({YAHOO_SYMBOLS[name]})"
+            print(f"[Yahoo] {name}: {len(series)}건, {min(series)}~{max(series)}")
+        except Exception as error:  # noqa: BLE001
+            fallback = existing_series(existing, name)
+            if fallback:
+                collected[name] = fallback
+                sources[name] = "기존 data.json 유지"
+                warnings.append(f"{name} 신규 수집 실패({error}); 기존 값 유지")
+                print(f"[WARN] {name} 수집 실패 → 기존 값 유지: {error}")
+            else:
+                warnings.append(f"{name} 수집 실패({error}); 값 없음")
+                print(f"[WARN] {name} 수집 실패, 기존 값도 없음: {error}")
+
     # 3) 파생 지표
     hy = collected.get("BAMLH0A0HYM2", {})
     ccc = collected.get("BAMLH0A3HYC", {})
@@ -575,6 +673,17 @@ def main():
     if vix and vix3m:
         collected["VIX_TERM"] = derived_ratio(vix3m, vix)
         sources["VIX_TERM"] = "CBOE/Yahoo 파생 (VIX3M / VIX)"
+
+    sp500 = collected.get("SP500", {})
+    kre = collected.get("KRE", {})
+    if sp500:
+        collected["SP500_200MA_GAP"] = derived_gap_to_average(sp500, SP500_200MA_WINDOW)
+        sources["SP500_200MA_GAP"] = (
+            f"Yahoo 파생 (^GSPC 종가 / {SP500_200MA_WINDOW}관측치 이평선 - 1)"
+        )
+    if kre:
+        collected["KRE_CHG20"] = derived_pct_change(kre, KRE_CHG_STEP)
+        sources["KRE_CHG20"] = f"Yahoo 파생 (KRE {KRE_CHG_STEP}관측치 변화율)"
 
     # SOFR - IORB: 정책금리(IORB) 대비 익일물 자금조달 금리(SOFR)의 격차.
     # 양수로 벌어지면 자금시장에 유동성 수요가 몰린다는 뜻이다. 월말·분기말
@@ -631,7 +740,16 @@ def main():
                 f"({net_liq_changes[new_latest]:.2f}%, 순유동성 ${net_liq_levels[new_latest]:.1f}B)"
             )
 
-    for derived_id in ("HY_OAS_CHG20", "CCC_HY_GAP", "VIX_TERM", "SOFR_IORB", "SOFR_IORB_MA5", "NET_LIQ_CHG13"):
+    for derived_id in (
+        "HY_OAS_CHG20",
+        "CCC_HY_GAP",
+        "VIX_TERM",
+        "SOFR_IORB",
+        "SOFR_IORB_MA5",
+        "NET_LIQ_CHG13",
+        "SP500_200MA_GAP",
+        "KRE_CHG20",
+    ):
         series = collected.get(derived_id) or existing_series(existing, derived_id)
         if series:
             collected[derived_id] = series
@@ -646,7 +764,7 @@ def main():
 
     # 4) 기준일·보정·절단
     latest_day = max(max(series) for series in collected.values())
-    cutoff = (date.fromisoformat(latest_day) - timedelta(days=int(365.25 * HISTORY_KEEP_YEARS))).isoformat()
+    cutoff = (date.fromisoformat(latest_day) - timedelta(days=int(365.25 * history_years))).isoformat()
 
     payload_series = {}
     for series_id, series in collected.items():
@@ -705,6 +823,15 @@ def main():
             message = f"연준 순유동성 13주 변화: 최신 관측일이 {age}일 전 ({max(net_liq_series)})"
             warnings.append(message)
             print(f"[WARN] {message}")
+    for derived_id, label in (("SP500_200MA_GAP", "S&P 500 200일선 이격률"), ("KRE_CHG20", "KRE 20일 변화율")):
+        price_series = collected.get(derived_id) or {}
+        if not price_series:
+            continue
+        age = (date.fromisoformat(latest_day) - date.fromisoformat(max(price_series))).days
+        if age > 6:
+            message = f"{label}: 최신 관측일이 {age}일 전 ({max(price_series)})"
+            warnings.append(message)
+            print(f"[WARN] {message}")
     if all(
         not collected.get(series_id)
         or (date.fromisoformat(latest_day) - date.fromisoformat(max(collected[series_id]))).days > 10
@@ -747,6 +874,10 @@ def main():
             snapshot_same = handle.read() == serialized
     except OSError:
         snapshot_same = False
+
+    # 다른 경로에 쓴 진단용 출력은 배포용 스냅숏을 건드리지 않는다.
+    if output_override:
+        snapshot_same = True
 
     if not snapshot_same:
         with open(snapshot_path, "w", encoding="utf-8") as handle:

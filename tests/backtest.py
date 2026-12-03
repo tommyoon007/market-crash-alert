@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """market-crash-alert 위험지수 백테스트 (로컬 검증 도구).
 
-app.js의 실제 계산 함수를 그대로 실행해(app.js 단일 기준) 과거 5년 위험지수
-시계열을 만들고, S&P 500 5% 이상 하락 구간에서 고점·저점 점수를 비교한다.
+app.js의 실제 계산 함수를 그대로 실행해(app.js 단일 기준) 데이터 파일의 전 구간
+위험지수 시계열을 만들고, S&P 500 5% 이상 하락 구간과 주요 위기 체크포인트에서
+고점·저점 점수를 비교한다.
 개편 전 모델(지표 6종·절대 임계 구간만 사용)도 같은 데이터로 다시 계산해
-전후를 나란히 보여 준다.
+전후를 나란히 보여 준다. 가중치 합계도 함께 검증한다.
 
 준비
     python3 -m pip install --target .local/lib quickjs
@@ -21,6 +22,17 @@ import sys
 import quickjs
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 주요 위기 시점별 점수 확인용 (데이터에 있는 날짜만 출력한다).
+CHECKPOINTS = [
+    ("2008-09-15", "리먼 브라더스 파산"),
+    ("2008-11-20", "금융위기 급락"),
+    ("2009-03-09", "S&P 500 금융위기 저점"),
+    ("2020-03-23", "코로나19 저점"),
+    ("2022-10-12", "2022 약세장 저점"),
+    ("2023-03-13", "SVB 사태"),
+    ("2026-12-02", "현재"),
+]
 
 OLD_WEIGHTS = {
     "BAMLH0A0HYM2": 17.5,
@@ -76,6 +88,34 @@ def load_engine(data_path):
     context.set("DATAJSON", payload)
     context.eval("marketData = normalizeMarketData(JSON.parse(DATAJSON));")
     return context
+
+
+def verify_weights(context):
+    """app.js의 그룹·지표 가중치 합계와 실효 비중을 검증한다."""
+    script = """
+    (function () {
+        const groups = {};
+        let total = 0;
+        for (const [key, config] of Object.entries(GROUP_CONFIG)) {
+            total += config.weight;
+            groups[key] = { weight: config.weight, items: {} };
+        }
+        for (const indicator of INDICATORS) {
+            if (groups[indicator.group]) groups[indicator.group].items[indicator.id] = indicator.weight;
+        }
+        const detail = {};
+        for (const [key, group] of Object.entries(groups)) {
+            const items = Object.entries(group.items);
+            detail[key] = {
+                weight: group.weight,
+                sum: items.reduce((acc, [, w]) => acc + w, 0),
+                effective: Object.fromEntries(items.map(([id, w]) => [id, +(group.weight * w / 100).toFixed(2)]))
+            };
+        }
+        return JSON.stringify({ total, count: INDICATORS.length, groups: detail });
+    })()
+    """
+    return json.loads(context.eval(script))
 
 
 def score_series(context):
@@ -207,19 +247,46 @@ def main():
     args = parser.parse_args()
 
     context = load_engine(args.data)
+
+    weights = verify_weights(context)
+    print("== 가중치 검증 ==")
+    print("그룹 합계:", weights["total"], "/ 지표 수:", weights["count"])
+    for key, group in weights["groups"].items():
+        print(f"  {key:10} 그룹 {group['weight']:>3}  지표 합계 {group['sum']:>3}  실효 {group['effective']}")
+    problems = []
+    if weights["total"] != 100:
+        problems.append("그룹 합계가 100이 아님")
+    for key, group in weights["groups"].items():
+        if group["sum"] != 100:
+            problems.append(f"{key} 그룹 지표 합계가 100이 아님")
+    print("검증:", "통과" if not problems else "; ".join(problems))
+    print()
+
     series = score_series(context)
     state = current_state(context)
 
     news = [item["score"] for item in series if item["score"] is not None]
     olds = [item["old"] for item in series if item["old"] is not None]
 
-    print("== 위험지수 분포 (2021-11 ~) ==")
+    span_text = f"{series[0]['date']} ~ {series[-1]['date']}" if series else "데이터 없음"
+    print(f"== 위험지수 분포 ({span_text}) ==")
     print("신규:", describe(news))
     print("기존:", describe(olds))
     print("구간별 일수 — 신규: >=50 %d일, >=65 %d일, >=80 %d일" % (
         sum(1 for v in news if v >= 50), sum(1 for v in news if v >= 65), sum(1 for v in news if v >= 80)))
     print("구간별 일수 — 기존: >=50 %d일, >=65 %d일, >=80 %d일" % (
         sum(1 for v in olds if v >= 50), sum(1 for v in olds if v >= 65), sum(1 for v in olds if v >= 80)))
+
+    print()
+    print("== 위기 체크포인트 ==")
+    print("| 날짜 | 사건 | 기존 모델 | 신규 모델 |")
+    print("|---|---|---|---|")
+    for day, label in CHECKPOINTS:
+        old_score = score_on(series, day, "old")
+        new_score = score_on(series, day, "score")
+        if old_score is None and new_score is None:
+            continue
+        print(f"| {day} | {label} | {old_score} | {new_score} |")
 
     print()
     print("== 현재 ==")
@@ -231,6 +298,10 @@ def main():
         print("| 고점 | 저점 | 하락률 | 기존 고점→저점 | 신규 고점→저점 | 신규 최대(구간) |")
         print("|---|---|---|---|---|---|")
         spx = load_spx(args.spx)
+        # 데이터가 없는 구간의 에피소드는 빼고, 위험지수를 계산할 수 있는 구간만 본다.
+        if series:
+            first_day = series[0]["date"]
+            spx = [item for item in spx if item[0] >= first_day]
         for peak_day, peak_value, trough_day, trough_value in drawdowns(spx):
             old_peak = score_on(series, peak_day, "old")
             old_trough = score_on(series, trough_day, "old")

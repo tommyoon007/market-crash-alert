@@ -6,7 +6,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "credit",
-        weight: 28,
+        weight: 24,
         frequency: "일간",
         staleAfterDays: 3,
         sourceMeaning: "투자부적격 등급 회사채의 국채 대비 추가 금리입니다. 값이 오르면 시장이 기업 부도 위험에 더 높은 보상을 요구한다는 뜻입니다.",
@@ -26,7 +26,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "credit",
-        weight: 18,
+        weight: 14,
         frequency: "일간",
         staleAfterDays: 3,
         sourceMeaning: "신용등급이 가장 낮은 CCC급 이하 회사채의 추가 금리입니다. HY OAS보다 취약기업의 자금조달 스트레스에 민감할 수 있습니다.",
@@ -46,7 +46,7 @@ const INDICATORS = [
         unit: "%p",
         decimals: 2,
         group: "credit",
-        weight: 27,
+        weight: 24,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -68,7 +68,7 @@ const INDICATORS = [
         unit: "%p",
         decimals: 2,
         group: "credit",
-        weight: 27,
+        weight: 20,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -83,13 +83,33 @@ const INDICATORS = [
         ]
     },
     {
+        name: "IG OAS",
+        id: "BAMLC0A0CM",
+        description: "미국 투자등급 회사채 신용스프레드",
+        unit: "%",
+        decimals: 2,
+        group: "credit",
+        weight: 18,
+        frequency: "일간",
+        staleAfterDays: 3,
+        sourceMeaning: "투자등급(우량) 회사채가 국채보다 얼마나 높은 금리를 주는지 나타냅니다. 하이일드보다 움직임이 완만하지만, 우량 대기업의 조달 금리까지 벌어지기 시작하면 신용 경색이 넓게 퍼지고 있다는 신호입니다. 위기 초기에 하이일드보다 먼저 움직이는 경우가 있습니다.",
+        bands: [
+            { min: 3.5, score: 5, status: "extreme", label: "극단 위험", range: "3.50% 이상", meaning: "우량 기업까지 자금조달 비용이 위기 수준으로 치솟은 구간입니다." },
+            { min: 2.4, score: 4, status: "danger", label: "고위험", range: "2.40% 이상 ~ 3.50% 미만", meaning: "신용 경색이 우량 기업 영역으로 번진 구간입니다." },
+            { min: 1.9, score: 3, status: "warning", label: "경계", range: "1.90% 이상 ~ 2.40% 미만", meaning: "투자등급 스프레드가 뚜렷하게 벌어지는 구간입니다." },
+            { min: 1.45, score: 2, status: "caution", label: "주의", range: "1.45% 이상 ~ 1.90% 미만", meaning: "평상시보다 우량 기업의 조달 부담이 커진 구간입니다." },
+            { min: 1.1, score: 1, status: "safe", label: "보통", range: "1.10% 이상 ~ 1.45% 미만", meaning: "상대적으로 보통 수준이나 추세를 함께 봐야 합니다." },
+            { min: null, score: 0, status: "verylow", label: "낮음", range: "1.10% 미만", meaning: "우량 기업 신용스프레드가 낮은 구간입니다." }
+        ]
+    },
+    {
         name: "VIX",
         id: "VIXCLS",
         description: "S&P 500 옵션 기반 기대 변동성 지수",
         unit: "",
         decimals: 2,
         group: "market",
-        weight: 35,
+        weight: 25,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED · CBOE",
@@ -110,7 +130,7 @@ const INDICATORS = [
         unit: "",
         decimals: 2,
         group: "market",
-        weight: 35,
+        weight: 25,
         frequency: "일간",
         staleAfterDays: 3,
         source: "CBOE",
@@ -132,7 +152,7 @@ const INDICATORS = [
         unit: "",
         decimals: 1,
         group: "market",
-        weight: 30,
+        weight: 20,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo",
@@ -147,13 +167,58 @@ const INDICATORS = [
         ]
     },
     {
+        name: "S&P 500 200일선 이격",
+        id: "SP500_200MA_GAP",
+        description: "S&P 500 종가와 200일 이동평균의 이격률",
+        unit: "%",
+        decimals: 2,
+        group: "market",
+        weight: 15,
+        frequency: "일간",
+        staleAfterDays: 3,
+        source: "Yahoo ^GSPC 파생",
+        inverse: true,
+        sourceMeaning: "지수가 200일선 위에 있으면 중기 추세가 살아 있고, 아래로 깊게 벗어날수록 추세가 꺾인 것입니다. 신용·금리 지표가 반응하기 전에 주가가 먼저 200일선을 이탈하는 경우가 많아 선행 신호로 씁니다.",
+        bands: [
+            { max: -20, score: 5, status: "extreme", label: "깊은 이탈", range: "-20.00% 이하", meaning: "지수가 200일선에서 20% 넘게 벗어난 약세장 구간입니다." },
+            { max: -12, score: 4, status: "danger", label: "고위험", range: "-20.00% 초과 ~ -12.00% 이하", meaning: "중기 추세가 크게 무너진 구간입니다." },
+            { max: -7, score: 3, status: "warning", label: "추세 이탈", range: "-12.00% 초과 ~ -7.00% 이하", meaning: "지수가 200일선 아래로 뚜렷하게 내려간 구간입니다." },
+            { max: -3, score: 2, status: "caution", label: "주의", range: "-7.00% 초과 ~ -3.00% 이하", meaning: "이평선 이탈이 시작되는지 확인할 구간입니다." },
+            { max: 2, score: 1, status: "safe", label: "보통", range: "-3.00% 초과 ~ 2.00% 이하", meaning: "지수가 200일선 부근에 있는 구간입니다." },
+            { max: null, score: 0, status: "verylow", label: "낮음", range: "2.00% 초과", meaning: "지수가 200일선 위에서 상승 추세를 유지하는 구간입니다." }
+        ]
+    },
+    {
+        name: "지역은행 20일 변화",
+        id: "KRE_CHG20",
+        description: "미국 지역은행 ETF(KRE)의 20관측치 변화율",
+        unit: "%",
+        decimals: 2,
+        group: "market",
+        weight: 15,
+        frequency: "일간",
+        staleAfterDays: 3,
+        source: "Yahoo KRE 파생",
+        inverse: true,
+        noMomentum: true,
+        sourceMeaning: "미국 지역은행 주가가 한 달 사이 얼마나 움직였는지 봅니다. 지역은행은 예금 이탈과 상업용 부동산 대출 부실에 먼저 노출되므로, 2023년 SVB 사태처럼 은행발 유동성 충격을 주가가 신용스프레드보다 한 박자 먼저 보여주는 경우가 있습니다.",
+        bands: [
+            { max: -25, score: 5, status: "extreme", label: "급락", range: "-25.00% 이하", meaning: "지역은행 주가가 한 달 만에 25% 넘게 무너진 구간입니다." },
+            { max: -15, score: 4, status: "danger", label: "고위험", range: "-25.00% 초과 ~ -15.00% 이하", meaning: "은행발 신용·유동성 충격이 의심되는 급락 구간입니다." },
+            { max: -9, score: 3, status: "warning", label: "하락 경계", range: "-15.00% 초과 ~ -9.00% 이하", meaning: "지역은행 주가 하락이 뚜렷해지는 구간입니다." },
+            { max: -4, score: 2, status: "caution", label: "주의", range: "-9.00% 초과 ~ -4.00% 이하", meaning: "평상시보다 약한 흐름이 이어지는지 볼 구간입니다." },
+            { max: 2, score: 1, status: "safe", label: "보통", range: "-4.00% 초과 ~ 2.00% 이하", meaning: "지역은행 주가가 보합권에 있는 구간입니다." },
+            { max: null, score: 0, status: "verylow", label: "낮음", range: "2.00% 초과", meaning: "지역은행 주가가 상승 흐름을 보이는 구간입니다." }
+        ]
+    },
+    {
         name: "NFCI",
         id: "NFCI",
         description: "미국 금융여건 지수",
         unit: "",
         decimals: 2,
         group: "financial",
-        weight: 30,
+        weight: 20,
         frequency: "주간",
         staleAfterDays: 10,
         sourceMeaning: "금리·신용·주식시장 등 여러 금융 변수를 종합한 지수입니다. 0은 장기 평균 수준, 양수는 평균보다 긴축적인 금융여건, 음수는 평균보다 완화적인 여건을 뜻합니다.",
@@ -173,7 +238,7 @@ const INDICATORS = [
         unit: "bp",
         decimals: 1,
         group: "financial",
-        weight: 30,
+        weight: 25,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED 파생",
@@ -194,7 +259,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 1,
         group: "financial",
-        weight: 40,
+        weight: 35,
         frequency: "주간",
         staleAfterDays: 12,
         source: "FRED 파생",
@@ -207,6 +272,26 @@ const INDICATORS = [
             { max: -1.5, score: 2, status: "caution", label: "주의", range: "-3.0% 초과 ~ -1.5% 이하", meaning: "완만하게 유동성이 줄어드는지 추세를 확인할 구간입니다." },
             { max: 0, score: 1, status: "safe", label: "약한 축소", range: "-1.5% 초과 ~ 0.0% 이하", meaning: "거의 변화가 없거나 조금 줄어든 구간입니다." },
             { max: null, score: 0, status: "verylow", label: "유동성 확대", range: "0.0% 초과", meaning: "순유동성이 늘어나 시장 자금 여건이 완화되는 구간입니다. 지표 수준만 보면 위험이 낮습니다." }
+        ]
+    },
+    {
+        name: "10Y 실질금리",
+        id: "DFII10",
+        description: "미국 10년물 물가연동국채(TIPS) 실질금리",
+        unit: "%",
+        decimals: 2,
+        group: "financial",
+        weight: 20,
+        frequency: "일간",
+        staleAfterDays: 3,
+        sourceMeaning: "물가를 뺀 장기 실질 자금 비용입니다. 실질금리가 빠르게 오르면 유동성이 조여지고 주식 밸류에이션이 눌립니다. 위기 때 안전자산 수요로 급락했다가 되돌아오는 모습도 보이므로, 급등 방향을 위험 신호로 봅니다.",
+        bands: [
+            { min: 2.5, score: 5, status: "extreme", label: "극단 위험", range: "2.50% 이상", meaning: "실질금리가 역사적 상단에 있어 자금조달·밸류에이션 압박이 매우 큰 구간입니다." },
+            { min: 2.0, score: 4, status: "danger", label: "고위험", range: "2.00% 이상 ~ 2.50% 미만", meaning: "긴축적 실질금리가 위험자산을 누르는 구간입니다." },
+            { min: 1.5, score: 3, status: "warning", label: "경계", range: "1.50% 이상 ~ 2.00% 미만", meaning: "실질금리 상승이 유동성을 조여드는지 확인할 구간입니다." },
+            { min: 0.75, score: 2, status: "caution", label: "주의", range: "0.75% 이상 ~ 1.50% 미만", meaning: "평상시보다 실질 자금 비용이 높아진 구간입니다." },
+            { min: 0, score: 1, status: "safe", label: "보통", range: "0.00% 이상 ~ 0.75% 미만", meaning: "실질금리가 중립 부근인 구간입니다." },
+            { min: null, score: 0, status: "verylow", label: "낮음", range: "0.00% 미만", meaning: "실질금리가 마이너스여서 금융여건이 완화적인 구간입니다." }
         ]
     },
     {
@@ -274,10 +359,10 @@ const INDICATORS = [
 ];
 
 const GROUP_CONFIG = {
-    credit: { label: "신용 위험", weight: 34 },
-    market: { label: "시장 스트레스", weight: 24 },
-    financial: { label: "금융여건", weight: 22 },
-    recession: { label: "경기침체 신호", weight: 20 }
+    credit: { label: "신용 위험", weight: 32 },
+    market: { label: "시장 스트레스", weight: 28 },
+    financial: { label: "금융여건", weight: 24 },
+    recession: { label: "경기침체 신호", weight: 16 }
 };
 
 /*
