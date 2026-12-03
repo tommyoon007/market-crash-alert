@@ -298,23 +298,25 @@ const INDICATORS = [
         ]
     },
     {
-        name: "10Y 실질금리",
-        id: "DFII10",
-        description: "미국 10년물 물가연동국채(TIPS) 실질금리",
-        unit: "%",
+        name: "10Y 실질금리 20일 변화",
+        id: "DFII10_CHG20",
+        description: "미국 10년물 물가연동국채(TIPS) 실질금리의 20관측치 변화폭",
+        unit: "%p",
         decimals: 2,
         group: "financial",
         weight: 20,
         frequency: "일간",
         staleAfterDays: 3,
-        sourceMeaning: "물가를 뺀 장기 실질 자금 비용입니다. 실질금리가 빠르게 오르면 유동성이 조여지고 주식 밸류에이션이 눌립니다. 위기 때 안전자산 수요로 급락했다가 되돌아오는 모습도 보이므로, 급등 방향을 위험 신호로 봅니다.",
+        source: "FRED 파생",
+        noMomentum: true,
+        sourceMeaning: "10년물 실질금리가 20관측치 전보다 얼마나 급등했는지 측정합니다. 고금리 수준 자체가 아니라 실질금리가 갑자기 튀어 오르는 유동성 발작 속도를 포착합니다. 위기 때 안전자산 수요로 급락했다가 되돌아오는 모습도 보이므로, 급등 방향을 위험 신호로 봅니다.",
         bands: [
-            { min: 2.5, score: 5, status: "extreme", label: "극단 위험", range: "2.50% 이상", meaning: "실질금리가 역사적 상단에 있어 자금조달·밸류에이션 압박이 매우 큰 구간입니다." },
-            { min: 2.0, score: 4, status: "danger", label: "고위험", range: "2.00% 이상 ~ 2.50% 미만", meaning: "긴축적 실질금리가 위험자산을 누르는 구간입니다." },
-            { min: 1.5, score: 3, status: "warning", label: "경계", range: "1.50% 이상 ~ 2.00% 미만", meaning: "실질금리 상승이 유동성을 조여드는지 확인할 구간입니다." },
-            { min: 0.75, score: 2, status: "caution", label: "주의", range: "0.75% 이상 ~ 1.50% 미만", meaning: "평상시보다 실질 자금 비용이 높아진 구간입니다." },
-            { min: 0, score: 1, status: "safe", label: "보통", range: "0.00% 이상 ~ 0.75% 미만", meaning: "실질금리가 중립 부근인 구간입니다." },
-            { min: null, score: 0, status: "verylow", label: "낮음", range: "0.00% 미만", meaning: "실질금리가 마이너스여서 금융여건이 완화적인 구간입니다." }
+            { min: 0.6, score: 5, status: "extreme", label: "극단 급등", range: "+0.60%p 이상", meaning: "실질금리가 한 달 만에 0.6%p 넘게 튀어 올라 20년 이력 상위 1% 수준의 유동성 발작 구간입니다." },
+            { min: 0.37, score: 4, status: "danger", label: "가파른 급등", range: "+0.37%p 이상 ~ +0.60%p 미만", meaning: "실질 자금 비용이 빠르게 뛰어 주식 밸류에이션을 누르는 구간입니다." },
+            { min: 0.27, score: 3, status: "warning", label: "경계", range: "+0.27%p 이상 ~ +0.37%p 미만", meaning: "실질금리 상승 속도가 이력 상위 10%에 들어와 유동성이 조여드는지 확인할 구간입니다." },
+            { min: 0.15, score: 2, status: "caution", label: "주의", range: "+0.15%p 이상 ~ +0.27%p 미만", meaning: "평상시보다 실질금리가 빨리 오르는 구간입니다." },
+            { min: 0, score: 1, status: "safe", label: "보합", range: "0.00%p 이상 ~ +0.15%p 미만", meaning: "실질금리가 한 달 전과 비슷하거나 조금 오른 구간입니다." },
+            { min: null, score: 0, status: "verylow", label: "완화", range: "0.00%p 미만", meaning: "실질금리가 내려 금융여건이 완화되는 구간입니다. 급락은 위기 때 안전자산 수요를 반영할 수도 있습니다." }
         ]
     },
     {

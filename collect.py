@@ -15,7 +15,7 @@
     SOFR-IORB 스프레드(bp)와 그 5관측치 이동평균,
     연준 순유동성(WALCL − TGA − ON RRP) 13관측치 변화율,
     S&P 500 200관측치 이격률(%), KRE 20관측치 변화율(%),
-    HYG 20관측치 변화율(%)
+    HYG 20관측치 변화율(%), 10년 실질금리(DFII10) 20관측치 변화폭(%p)
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
@@ -700,6 +700,13 @@ def main():
         collected["HYG_CHG20"] = derived_pct_change(hyg, HYG_CHG_STEP)
         sources["HYG_CHG20"] = f"Yahoo 파생 (HYG {HYG_CHG_STEP}관측치 변화율)"
 
+    # 10년 실질금리는 절대 수준(2%대 이상)이 몇 년째 이어져 수준만 보면 매일
+    # 극단 위험에 붙는다. 그래서 수준 대신 20관측치 전 대비 급등폭(%p)을 쓴다.
+    real_yield = collected.get("DFII10", {})
+    if real_yield:
+        collected["DFII10_CHG20"] = derived_change(real_yield, 20)
+        sources["DFII10_CHG20"] = "FRED 파생 (DFII10 20관측치 변화, %p)"
+
     # SOFR - IORB: 정책금리(IORB) 대비 익일물 자금조달 금리(SOFR)의 격차.
     # 양수로 벌어지면 자금시장에 유동성 수요가 몰린다는 뜻이다. 월말·분기말
     # 하루 이틀짜리 튐을 걸러내도록 5관측치 이동평균도 함께 만든다.
@@ -765,6 +772,7 @@ def main():
         "SP500_200MA_GAP",
         "KRE_CHG20",
         "HYG_CHG20",
+        "DFII10_CHG20",
     ):
         series = collected.get(derived_id) or existing_series(existing, derived_id)
         if series:
