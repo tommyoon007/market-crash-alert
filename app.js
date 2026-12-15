@@ -384,10 +384,10 @@ const INDICATORS = [
 ];
 
 const GROUP_CONFIG = {
-    credit: { label: "신용 위험", weight: 32 },
-    market: { label: "시장 스트레스", weight: 28 },
-    financial: { label: "금융여건", weight: 24 },
-    recession: { label: "경기침체 신호", weight: 16 }
+    credit: { label: "신용 위험", weight: 38 },
+    market: { label: "시장 스트레스", weight: 37 },
+    financial: { label: "금융여건", weight: 15 },
+    recession: { label: "경기침체 신호", weight: 10 }
 };
 
 /*
@@ -2498,7 +2498,7 @@ function renderRiskPanel() {
                     서로 다른 발표 주기를 고려해 최신 관측일을 함께 표시합니다.
                 </div>
                 <div class="risk-method-note">
-                    전체 가중치: 신용 32% · 시장 스트레스 28% · 금융여건 24% · 경기침체 신호 16%.
+                    전체 가중치: 신용 38% · 시장 스트레스 37% · 금융여건 15% · 경기침체 신호 10%.
                     지표별 점수는 절대 임계 구간의 0~5점이며, 전체 위험지수는 여기에
                     5~20년 이력 백분위를 45% 비중으로 더한 기본 점수에
                     5·20관측치 변화 속도로 최대 ±45%를 가감해 만듭니다.
