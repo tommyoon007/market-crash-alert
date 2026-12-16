@@ -3,11 +3,10 @@ name: Update market data
 on:
   workflow_dispatch:
   schedule:
-    # GitHub schedule은 UTC. 미국장 마감(21:00 UTC) 뒤와 다음 장 전에 맞춘다.
+    - cron: "15 21 * * 1-5"
     - cron: "30 22 * * 1-5"
     - cron: "30 2 * * 1-5"
     - cron: "30 14 * * 1-5"
-
 permissions:
   contents: write
 
