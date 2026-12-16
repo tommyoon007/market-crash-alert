@@ -7,6 +7,7 @@
   - CBOE 공식 CSV (VIX, VIX3M) — FRED보다 하루 빠른 종가
   - Yahoo Finance chart (^VIX, ^VIX3M) — 당일 종가 보강
   - Yahoo Finance chart (^MOVE) — 채권 변동성 지수 20년 일간 종가
+  - Yahoo Finance chart (^VVIX) — VIX 변동성 지수(변동성의 변동성) 일간 종가
   - FRED 연준 순유동성 3종 (WALCL, WTREGEN, RRPONTSYD) — 13주 변화율 재료
   - FRED 투자등급 OAS(BAMLC0A0CM), 10년 실질금리(DFII10)
   - Yahoo Finance chart (^GSPC, KRE) — S&P 500 200일선 이격률, 지역은행 20일 변화율 재료
@@ -88,6 +89,7 @@ YAHOO_SYMBOLS = {
     "VIX": "%5EVIX",
     "VIX3M": "%5EVIX3M",
     "MOVE": "%5EMOVE",
+    "VVIX": "%5EVVIX",
     "SP500": "%5EGSPC",
     "KRE": "KRE",
     "HYG": "HYG",
@@ -95,6 +97,9 @@ YAHOO_SYMBOLS = {
 # MOVE는 2002년부터 일간 이력이 있으므로 보정에 쓸 만큼 긴 구간을 받는다.
 MOVE_RANGE = "25y"
 MOVE_MIN_OBSERVATIONS = 2000
+# VVIX(VIX 옵션 기반 변동성의 변동성)는 2007년부터 일간 이력이 있으므로 긴 구간을 받는다.
+VVIX_RANGE = "25y"
+VVIX_MIN_OBSERVATIONS = 2000
 # S&P 500은 200일선 계산에 1년치가 더 필요하고, KRE는 2006년 상장 이후 전 구간을 받는다.
 SP500_RANGE = "25y"
 SP500_200MA_WINDOW = 200
@@ -642,11 +647,12 @@ def main():
             warnings.append(f"MOVE 수집 실패({error}); 값 없음")
             print(f"[WARN] MOVE 수집 실패, 기존 값도 없음: {error}")
 
-    # 2-3) S&P 500·지역은행 ETF(KRE): 주가 기반 선행 지표 재료
+    # 2-3) S&P 500·지역은행 ETF(KRE)·VVIX: 주가·변동성 기반 선행 지표 재료
     yahoo_price_sources = (
         ("SP500", SP500_RANGE, SP500_MIN_OBSERVATIONS),
         ("KRE", KRE_RANGE, KRE_MIN_OBSERVATIONS),
         ("HYG", HYG_RANGE, HYG_MIN_OBSERVATIONS),
+        ("VVIX", VVIX_RANGE, VVIX_MIN_OBSERVATIONS),
     )
     for name, rng, minimum in yahoo_price_sources:
         time.sleep(0.4)
