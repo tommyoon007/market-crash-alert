@@ -831,6 +831,26 @@ function overallStatusText(status) {
 }
 
 
+const OVERALL_RISK_BANDS = [
+    { min: 0, max: 9, label: "극안정", meaning: "지표 전반이 역사적 저점, 과도한 안도감만 유의" },
+    { min: 10, max: 19, label: "매우 낮음", meaning: "신용·경기 모두 평온한 확장 구간" },
+    { min: 20, max: 29, label: "낮음", meaning: "일상적인 시장 변동 범위" },
+    { min: 30, max: 39, label: "관심", meaning: "일부 선행 지표가 평균 위로 고개를 드는 구간" },
+    { min: 40, max: 49, label: "주의", meaning: "단기 변동성·금리·은행주 약세 등 경계 신호 누적" },
+    { min: 50, max: 59, label: "경계", meaning: "스트레스가 뚜렷해 공격적 추격 매수 자제, 현금·방어 비중 점검" },
+    { min: 60, max: 69, label: "고위험", meaning: "본격적인 위험 회피·신용 경색 진행 (62점 이상 긴급 경보)" },
+    { min: 70, max: 79, label: "심각", meaning: "대형 조정·약세장 전환 위험이 큰 구간" },
+    { min: 80, max: 89, label: "위기", meaning: "유동성·신용 충격이 시장 전반으로 번지는 구간" },
+    { min: 90, max: 100, label: "극단 공황", meaning: "2008년·2020년 쇼크급 시스템 위기 구간" }
+];
+
+
+function getOverallRiskBand(score) {
+    if (score === null || score === undefined) return null;
+    return OVERALL_RISK_BANDS.find(band => score >= band.min && score <= band.max) || null;
+}
+
+
 function getObservationAgeDays(dateString) {
     if (!dateString) return null;
     const observed = new Date(`${dateString}T00:00:00Z`);
@@ -2387,6 +2407,20 @@ function createTrendSummaryHTML() {
 function renderRiskPanel() {
     const details = calculateRiskDetails();
     const historyPanel = renderRiskHistoryHTML(details.score);
+    const overallBand = getOverallRiskBand(details.score);
+    const overallRangeRows = OVERALL_RISK_BANDS.map(band => {
+        const current = overallBand === band;
+        return `
+            <div class="band-row ${current ? "current" : ""}">
+                <div class="band-row-main">
+                    <span class="band-label">${band.label}</span>
+                    <span class="band-range">${band.min} ~ ${band.max}점</span>
+                </div>
+                <p>${band.meaning}</p>
+                ${current ? `<div class="band-current">현재 위치 · ${details.score}점</div>` : ""}
+            </div>
+        `;
+    }).join("");
 
     const rows = INDICATORS.map(indicator => {
         const latest = getLatestObservation(indicator.id);
@@ -2504,6 +2538,25 @@ function renderRiskPanel() {
                     5·20관측치 변화 속도로 최대 ±45%를 가감해 만듭니다.
                     과거 데이터로 정식 백테스트한 예측모형이 아닌 휴리스틱 조기경보 점수입니다.
                 </div>
+                <button
+                    class="range-toggle"
+                    type="button"
+                    data-target="overall-risk-range"
+                    data-collapsed-label="전체 위험지수 구간 설명 보기 "
+                    data-expanded-label="전체 위험지수 구간 설명 접기 "
+                    aria-expanded="false"
+                >전체 위험지수 구간 설명 보기 <span aria-hidden="true">＋</span></button>
+                <div class="range-panel" id="overall-risk-range" hidden>
+                    <div class="range-intro">전체 위험지수 0~100점을 10단계 구간으로 나눈 설명입니다. 현재 점수가 속한 구간을 강조해 표시합니다.</div>
+                    <div class="range-current-summary">
+                        현재 점수 <strong>${details.score === null ? "—" : `${details.score}점`}</strong>
+                        · 현재 구간 <strong>${overallBand ? overallBand.label : "판단 보류"}</strong>
+                    </div>
+                    <div class="band-list">${overallRangeRows}</div>
+                    <div class="range-caveat">
+                        구간은 조기경보용 휴리스틱 기준이며 공식 경기침체 판정이나 매매 신호가 아닙니다.
+                    </div>
+                </div>
             </div>
             ${createTrendSummaryHTML()}
             ${rows}
@@ -2528,7 +2581,13 @@ function setupRiskRangeButtons() {
             panel.hidden = isOpen;
 
             const symbol = button.querySelector("span");
-            button.firstChild.textContent = isOpen ? "구간 설명 보기 " : "구간 설명 접기 ";
+            const collapsedLabel = button.dataset.collapsedLabel;
+            const expandedLabel = button.dataset.expandedLabel;
+            if (collapsedLabel && expandedLabel) {
+                button.firstChild.textContent = isOpen ? collapsedLabel : expandedLabel;
+            } else {
+                button.firstChild.textContent = isOpen ? "구간 설명 보기 " : "구간 설명 접기 ";
+            }
             if (symbol) symbol.textContent = isOpen ? "＋" : "－";
         });
     });
