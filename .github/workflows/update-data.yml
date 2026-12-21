@@ -28,6 +28,7 @@ jobs:
       - name: Collect market data
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          MARKETDATA_API_KEY: ${{ secrets.MARKETDATA_API_KEY }}
         run: python3 collect.py
 
       - name: Commit data
