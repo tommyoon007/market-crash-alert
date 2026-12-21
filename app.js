@@ -132,7 +132,7 @@ const INDICATORS = [
         unit: "",
         decimals: 2,
         group: "market",
-        weight: 18,
+        weight: 15,
         frequency: "일간",
         staleAfterDays: 3,
         source: "FRED · CBOE",
@@ -153,7 +153,7 @@ const INDICATORS = [
         unit: "",
         decimals: 2,
         group: "market",
-        weight: 18,
+        weight: 15,
         frequency: "일간",
         staleAfterDays: 3,
         source: "CBOE",
@@ -175,7 +175,7 @@ const INDICATORS = [
         unit: "",
         decimals: 1,
         group: "market",
-        weight: 15,
+        weight: 13,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo",
@@ -196,7 +196,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "market",
-        weight: 11,
+        weight: 9,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo ^GSPC 파생",
@@ -218,7 +218,7 @@ const INDICATORS = [
         unit: "%",
         decimals: 2,
         group: "market",
-        weight: 11,
+        weight: 9,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo KRE 파생",
@@ -241,7 +241,7 @@ const INDICATORS = [
         unit: "",
         decimals: 1,
         group: "market",
-        weight: 27,
+        weight: 23,
         frequency: "일간",
         staleAfterDays: 3,
         source: "Yahoo ^VVIX",
@@ -253,6 +253,48 @@ const INDICATORS = [
             { min: 90, score: 2, status: "caution", label: "주의", range: "90 이상 ~ 105 미만", meaning: "평상시보다 VIX 옵션 수요가 늘어난지 확인할 구간입니다." },
             { min: 75, score: 1, status: "safe", label: "보통", range: "75 이상 ~ 90 미만", meaning: "일반적인 범위로 볼 수 있지만 다른 지표와 함께 해석해야 합니다." },
             { min: null, score: 0, status: "verylow", label: "낮음", range: "75 미만", meaning: "VIX 옵션시장이 매우 잠잠한 구간입니다. 과도한 안도감도 별도 위험이 될 수 있습니다." }
+        ]
+    },
+    {
+        name: "옵션 풋/콜 비율",
+        id: "OPT_PCR",
+        description: "SPY·QQQ·HYG 약 30일물 옵션의 가중 풋/콜 미결제약정 비율",
+        unit: "",
+        decimals: 2,
+        group: "market",
+        weight: 8,
+        frequency: "일간",
+        staleAfterDays: 5,
+        source: "MarketData.app SPY·QQQ·HYG 파생",
+        sourceMeaning: "SPY(40%)·QQQ(35%)·HYG(25%)의 약 30일 뒤 월물 옵션에서 풋 미결제약정을 콜 미결제약정으로 나눈 가중 평균입니다. 풋 쏠림이 커질수록 시장 참가자들이 주가·크레딧 하락에 대비한 헤지 포지션을 많이 쌓고 있다는 뜻입니다. HYG(하이일드 채권 ETF)는 신용 위기 때 주가보다 먼저 풋 헤지가 늘어나는 경우가 있어 함께 봅니다.",
+        bands: [
+            { min: 4.0, score: 5, status: "extreme", label: "극단 위험", range: "4.00 이상", meaning: "풋 미결제약정이 콜의 4배를 넘어 하방 헤지 수요가 1년 이력 상위 수준으로 몰린 구간입니다." },
+            { min: 3.5, score: 4, status: "danger", label: "고위험", range: "3.50 이상 ~ 4.00 미만", meaning: "풋 쏠림이 뚜렷하게 커져 시장이 하락 대비를 본격화한 구간입니다." },
+            { min: 3.0, score: 3, status: "warning", label: "경계", range: "3.00 이상 ~ 3.50 미만", meaning: "풋 헤지가 평소보다 많이 쌓여 하방 경계감이 높아진 구간입니다." },
+            { min: 2.7, score: 2, status: "caution", label: "주의", range: "2.70 이상 ~ 3.00 미만", meaning: "풋 비율이 평소 범위의 위쪽에 있어 추세를 지켜볼 구간입니다." },
+            { min: 1.9, score: 1, status: "safe", label: "보통", range: "1.90 이상 ~ 2.70 미만", meaning: "하방 헤지가 일반적인 범위에 있는 구간입니다." },
+            { min: null, score: 0, status: "verylow", label: "낮음", range: "1.90 미만", meaning: "풋 헤지가 적어 하방 대비 수요가 잦아든 구간입니다. 지나친 낙관도 별도 위험이 될 수 있습니다." }
+        ]
+    },
+    {
+        name: "옵션 풋/콜 IV 스큐",
+        id: "OPT_SKEW",
+        description: "SPY·QQQ 약 30일물 25델타 풋 IV − 콜 IV 가중 평균",
+        unit: "%p",
+        decimals: 1,
+        group: "market",
+        weight: 8,
+        frequency: "일간",
+        staleAfterDays: 5,
+        source: "MarketData.app SPY·QQQ 파생",
+        sourceMeaning: "SPY(40%)·QQQ(35%)의 약 30일 뒤 월물 옵션에서 25델타 풋의 내재변동성(IV)에서 25델타 콜의 IV를 뺀 가중 평균입니다. 평소에도 풋이 조금 더 비싸 양수로 유지되며, 스큐가 벌어질수록 하락 보험의 가격이 오른 것이라 시장이 꼬리 위험을 더 크게 보고 있다는 뜻입니다.",
+        bands: [
+            { min: 9.5, score: 5, status: "extreme", label: "극단 위험", range: "9.5%p 이상", meaning: "하락 보험 가격이 급등해 꼬리 위험 헤지 수요가 1년 이력 상위 수준에 이른 구간입니다." },
+            { min: 7.5, score: 4, status: "danger", label: "고위험", range: "7.5%p 이상 ~ 9.5%p 미만", meaning: "풋 IV가 콜 IV보다 크게 높아져 시장이 하락 위험을 크게 보는 구간입니다." },
+            { min: 6.0, score: 3, status: "warning", label: "경계", range: "6.0%p 이상 ~ 7.5%p 미만", meaning: "하방 헤지 비용이 평소보다 높아지며 경계감이 커지는 구간입니다." },
+            { min: 4.8, score: 2, status: "caution", label: "주의", range: "4.8%p 이상 ~ 6.0%p 미만", meaning: "스큐가 평균을 웃도는지 추세를 확인할 구간입니다." },
+            { min: 3.5, score: 1, status: "safe", label: "보통", range: "3.5%p 이상 ~ 4.8%p 미만", meaning: "하방 보험 비용이 일반적인 범위에 있는 구간입니다." },
+            { min: null, score: 0, status: "verylow", label: "낮음", range: "3.5%p 미만", meaning: "하방 헤지 수요가 낮아 콜 쏠림(상승 베팅)까지 나타날 수 있는 구간입니다." }
         ]
     },
     {
@@ -2383,7 +2425,7 @@ function renderDashboard() {
             ${cards}
 
             <div class="source">
-                Source: Federal Reserve Bank of St. Louis · FRED
+                Source: Federal Reserve Bank of St. Louis · FRED · CBOE · Yahoo Finance · MarketData.app
             </div>
 
         </div>
@@ -2555,7 +2597,7 @@ function renderRiskPanel() {
                 <div class="risk-method-note">
                     전체 가중치: 신용 38% · 시장 스트레스 37% · 금융여건 15% · 경기침체 신호 10%.
                     지표별 점수는 절대 임계 구간의 0~5점이며, 전체 위험지수는 여기에
-                    5~20년 이력 백분위를 45% 비중으로 더한 기본 점수에
+                    5~20년 이력(옵션 지표는 1년 이력) 백분위를 45% 비중으로 더한 기본 점수에
                     5·20관측치 변화 속도로 최대 ±45%를 가감해 만듭니다.
                     과거 데이터로 정식 백테스트한 예측모형이 아닌 휴리스틱 조기경보 점수입니다.
                 </div>
@@ -2582,7 +2624,7 @@ function renderRiskPanel() {
             ${createTrendSummaryHTML()}
             ${rows}
             <div class="source">
-                Source: Federal Reserve Bank of St. Louis · FRED.
+                Source: Federal Reserve Bank of St. Louis · FRED · CBOE · Yahoo Finance · MarketData.app.
                 공식 경기침체 판정이 아닌 위험 모니터링 도구입니다.
             </div>
         </div>

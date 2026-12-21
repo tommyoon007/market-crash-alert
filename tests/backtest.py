@@ -31,7 +31,9 @@ CHECKPOINTS = [
     ("2020-03-23", "코로나19 저점"),
     ("2022-10-12", "2022 약세장 저점"),
     ("2023-03-13", "SVB 사태"),
-    ("2026-12-02", "현재"),
+    ("2026-12-02", "12월 초"),
+    ("2026-12-17", "옵션 지표 최신 관측일"),
+    ("2026-12-18", "현재"),
 ]
 
 OLD_WEIGHTS = {
@@ -113,6 +115,33 @@ def verify_weights(context):
             };
         }
         return JSON.stringify({ total, count: INDICATORS.length, groups: detail });
+    })()
+    """
+    return json.loads(context.eval(script))
+
+
+def verify_series(context):
+    """모든 지표(백분위 보정 포함)가 데이터에 들어 있는지 검증한다.
+
+    app.js의 hasAllSeries와 같은 기준: 관측치 30개 이상 + calibration.quantiles.
+    옵션 하방 헤지 지표(OPT_PCR·OPT_SKEW)는 1년 백필로 보정 구간을 채운다.
+    """
+    script = """
+    (function () {
+        const missing = [];
+        for (const indicator of INDICATORS) {
+            const block = marketData.data && marketData.data[indicator.id];
+            const observations = block && block.observations;
+            const calibration = block && block.calibration;
+            if (!Array.isArray(observations) || observations.length < 30) {
+                missing.push(indicator.id + ': observations');
+                continue;
+            }
+            if (!calibration || !Array.isArray(calibration.quantiles)) {
+                missing.push(indicator.id + ': calibration');
+            }
+        }
+        return JSON.stringify({ count: INDICATORS.length, missing });
     })()
     """
     return json.loads(context.eval(script))
@@ -260,6 +289,10 @@ def main():
         if group["sum"] != 100:
             problems.append(f"{key} 그룹 지표 합계가 100이 아님")
     print("검증:", "통과" if not problems else "; ".join(problems))
+    series_check = verify_series(context)
+    print("시리즈 검증:", f"{series_check['count']}개 지표", "통과" if not series_check["missing"] else "; 누락 " + ", ".join(series_check["missing"]))
+    if series_check["missing"]:
+        problems.append("시리즈 누락")
     print()
 
     series = score_series(context)

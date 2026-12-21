@@ -17,6 +17,10 @@
     연준 순유동성(WALCL − TGA − ON RRP) 13관측치 변화율,
     S&P 500 200관측치 이격률(%), KRE 20관측치 변화율(%),
     HYG 20관측치 변화율(%), 10년 실질금리(DFII10) 20관측치 변화폭(%p)
+  - MarketData.app 옵션 체인 (SPY·QQQ·HYG, 약 30일 월물):
+    가중 풋/콜 비율(OPT_PCR)과 가중 25델타 풋/콜 IV 스큐(OPT_SKEW).
+    과거 확정 세션만 조회한다(1크레딧/1,000 종목). MARKETDATA_API_KEY는
+    환경변수로만 읽고 로그·URL·파일에 남기지 않는다.
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
@@ -27,6 +31,8 @@
   - FRED_HISTORY_START=YYYY-MM-DD: 모든 FRED 시리즈를 그 날짜부터 받는다.
   - HISTORY_KEEP_YEARS=N: 저장 이력을 N년으로 늘린다(장기 백테스트용).
   - DATA_JSON_PATH=경로: 결과를 다른 파일에 쓴다(스냅숏은 쓰지 않는다).
+  - OPTIONS_HISTORY_FILE=경로: 옵션 하방 헤지 지표의 과거 시드(백필) JSON을
+    한 번 읽어 합친다. {"YYYY-MM-DD": {"pcr": 값, "skew": 값}} 형식.
 """
 
 import bisect
@@ -38,6 +44,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -112,6 +119,22 @@ KRE_MIN_OBSERVATIONS = 2000
 HYG_RANGE = "25y"
 HYG_CHG_STEP = 20
 HYG_MIN_OBSERVATIONS = 2000
+
+# MarketData.app 옵션 하방 헤지: (심볼, 가중치, IV 스큐 사용 여부). 하루 1회, 약 30일 월물 1개 만기.
+# 만기 목록 조회(1크레딧) → 월물 만기 선택 → 그 만기 체인 조회(1크레딧/1,000 종목).
+# HYG는 OTM 콜 호가가 비어(매수호가 0) 25델타 콜 IV를 믿기 어려워 스큐에서는 빼고
+# PCR에만 반영한다.
+OPTION_HEDGE_SYMBOLS = (("SPY", 0.40, True), ("QQQ", 0.35, True), ("HYG", 0.25, False))
+OPTION_HEDGE_API = "https://api.marketdata.app/v1"
+OPTION_HEDGE_MIN_DTE = 7
+OPTION_HEDGE_MAX_DTE = 60
+OPTION_HEDGE_TARGET_DTE = 30
+OPTION_HEDGE_TARGET_DELTA = 0.25
+OPTION_HEDGE_MIN_OI = 100
+OPTION_HEDGE_IV_MIN = 0.03
+OPTION_HEDGE_IV_MAX = 3.0
+OPTION_HEDGE_MAX_CATCHUP = 5
+OPTION_HEDGE_STALE_DAYS = 7
 
 # 연준 순유동성 재료: FRED ID, 요구 최소 관측치(백만/십억 달러 단위가 섞여 있다).
 # WALCL·WTREGEN은 백만 달러, RRPONTSYD는 십억 달러.
@@ -285,6 +308,358 @@ def session_closed(moment):
     day = moment.date()
     close_time = datetime(day.year, day.month, day.day, 21, 30, tzinfo=timezone.utc)
     return datetime.now(timezone.utc) >= close_time
+
+
+# --------------------------------------------------------------------------
+# MarketData.app 옵션 체인 (SPY·QQQ·HYG 하방 헤지)
+# --------------------------------------------------------------------------
+
+def marketdata_get(path, api_key, tries=3):
+    """MarketData.app GET → (status, payload). 키는 Authorization 헤더에만 싣는다.
+
+    상태 203은 지연 데이터 정상 응답이다. 402(아직 미공개·기간 제한)는 그대로 돌려준다.
+    """
+    url = OPTION_HEDGE_API + path
+    last_error = None
+    for attempt in range(tries):
+        try:
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": "Bearer " + api_key,
+                    "Accept": "application/json",
+                    "User-Agent": USER_AGENT,
+                },
+            )
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+                return response.status, payload
+        except urllib.error.HTTPError as error:
+            body = error.read()
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except ValueError:
+                payload = {"s": "error", "errmsg": body[:200].decode("utf-8", "replace")}
+            if error.code == 429:
+                wait = error.headers.get("Retry-After")
+                try:
+                    wait = float(wait)
+                except (TypeError, ValueError):
+                    wait = 2.0 * (attempt + 1)
+                last_error = RuntimeError(f"429 {payload.get('errmsg')}")
+                time.sleep(min(max(wait, 1.0), 30.0))
+                continue
+            return error.code, payload
+        except Exception as error:  # noqa: BLE001 - 소스별 실패를 모아서 처리한다
+            last_error = error
+            if attempt < tries - 1:
+                time.sleep(1.5 * (attempt + 1))
+    return 0, {"s": "error", "errmsg": str(last_error)}
+
+
+def is_monthly_expiration(day):
+    """셋째 주 목/금(휴장일이면 목요일) 만기를 월물로 본다."""
+    try:
+        moment = date.fromisoformat(str(day))
+    except ValueError:
+        return False
+    return 15 <= moment.day <= 21 and moment.weekday() in (3, 4)
+
+
+def select_option_expiration(expirations, day):
+    """약 30일(7~60일) 뒤 월물 만기를 고른다. 0DTE·당일 만기는 아예 제외한다."""
+    reference = date.fromisoformat(day)
+    candidates = []
+    for item in expirations or []:
+        try:
+            moment = date.fromisoformat(str(item))
+        except ValueError:
+            continue
+        dte = (moment - reference).days
+        if OPTION_HEDGE_MIN_DTE <= dte <= OPTION_HEDGE_MAX_DTE:
+            candidates.append((str(item), dte, is_monthly_expiration(item)))
+    if not candidates:
+        return None
+    monthly = [item for item in candidates if item[2]]
+    pool = monthly or candidates
+    pool.sort(key=lambda item: (abs(item[1] - OPTION_HEDGE_TARGET_DTE), item[1]))
+    return pool[0][0], pool[0][1]
+
+
+def option_chain_stats(chain):
+    """한 종목·한 만기 체인 → 풋/콜 비율(PCR, OI 기준)과 25델타 IV 스큐(%p).
+
+    스큐 = (25델타 풋 IV − 25델타 콜 IV) × 100. 풋이 더 비싸게 거래될수록
+    하방 헤지 수요가 크다는 뜻이다. 유동성이 얇은 행사가의 이상 IV를 거르기 위해
+    IV 범위(3~300%), 매수호가 존재, 미결제약정(OI) 100 이상인 계약만 먼저 쓰고
+    없으면 OI 1 이상으로 한 번만 완화한다. HYG는 호출부에서 스큐 계산에 쓰지 않는다.
+    """
+    if not isinstance(chain, dict) or not isinstance(chain.get("optionSymbol"), list):
+        raise RuntimeError("체인 응답 형식 오류")
+    count = len(chain["optionSymbol"])
+    column = lambda key: chain.get(key) or [None] * count  # noqa: E731
+    sides = chain.get("side") or [None] * count
+    strikes = column("strike")
+    open_interest = column("openInterest")
+    ivs = column("iv")
+    deltas = column("delta")
+    bids = column("bid")
+    asks = column("ask")
+    spot = to_float((column("underlyingPrice") or [None])[0])
+    if not spot or spot <= 0:
+        raise RuntimeError("기초자산 가격 없음")
+
+    legs = []
+    for index in range(count):
+        strike = to_float(strikes[index])
+        oi = to_float(open_interest[index]) or 0.0
+        iv = to_float(ivs[index])
+        bid = to_float(bids[index]) or 0.0
+        ask = to_float(asks[index]) or 0.0
+        delta = to_float(deltas[index])
+        legs.append({
+            "side": str(sides[index]).lower(),
+            "strike": strike,
+            "oi": oi,
+            "iv": iv,
+            "bid": bid,
+            "ask": ask,
+            "delta": delta,
+            "spot": spot,
+        })
+
+    call_oi = sum(leg["oi"] for leg in legs if leg["side"] == "call")
+    put_oi = sum(leg["oi"] for leg in legs if leg["side"] == "put")
+    pcr = put_oi / call_oi if call_oi > 0 else None
+
+    def usable(leg, min_oi):
+        if leg["strike"] is None or leg["iv"] is None:
+            return False
+        if not (OPTION_HEDGE_IV_MIN <= leg["iv"] <= OPTION_HEDGE_IV_MAX):
+            return False
+        if leg["oi"] < min_oi:
+            return False
+        return leg["bid"] > 0 and leg["ask"] >= leg["bid"]
+
+    def wing(side, want_delta, moneyness_limit, min_oi):
+        pool = [
+            leg for leg in legs
+            if leg["side"] == side
+            and usable(leg, min_oi)
+            and leg["delta"] is not None
+            and 0.08 <= abs(leg["delta"]) <= 0.45
+            and ((side == "put" and leg["strike"] < spot * moneyness_limit)
+                 or (side == "call" and leg["strike"] > spot * moneyness_limit))
+        ]
+        if not pool:
+            return None
+        return min(pool, key=lambda leg: (abs(abs(leg["delta"]) - want_delta), abs(leg["strike"] - spot)))
+
+    put_leg = wing("put", OPTION_HEDGE_TARGET_DELTA, 0.995, OPTION_HEDGE_MIN_OI) or wing(
+        "put", OPTION_HEDGE_TARGET_DELTA, 0.995, 1
+    )
+    call_leg = wing("call", OPTION_HEDGE_TARGET_DELTA, 1.005, OPTION_HEDGE_MIN_OI) or wing(
+        "call", OPTION_HEDGE_TARGET_DELTA, 1.005, 1
+    )
+
+    skew = None
+    if put_leg and call_leg:
+        skew = (put_leg["iv"] - call_leg["iv"]) * 100.0
+        # 비정상 IV(데이터 오류)는 스큐로 쓰지 않는다.
+        if abs(skew) > 25.0:
+            skew = None
+
+    return {
+        "spot": spot,
+        "pcr": pcr,
+        "skew": skew,
+        "put_oi": put_oi,
+        "call_oi": call_oi,
+        "put_leg": put_leg,
+        "call_leg": call_leg,
+    }
+
+
+def fetch_option_hedge_for_day(day, api_key, delay=0.25):
+    """하루치(SPY·QQQ·HYG) 옵션 하방 헤지 지표 → {"pcr", "skew", "detail"} 또는 None.
+
+    만기 목록 조회(1크레딧) → 월물 만기 선택 → 그 만기 체인 조회(1크레딧/1,000 종목).
+    아직 공개되지 않은 세션은 402(0크레딧)이므로 None을 돌려준다.
+    """
+    per_symbol = []
+    errors = []
+    for symbol, weight, use_skew in OPTION_HEDGE_SYMBOLS:
+        status, payload = marketdata_get(
+            f"/options/expirations/{symbol}/?date={day}", api_key
+        )
+        if status not in (200, 203):
+            message = str((payload or {}).get("errmsg") or payload)[:160]
+            if status == 402 and "fully-closed" in message:
+                print(f"[INFO] 옵션 체인 {day} 아직 공개 전: {message}")
+                return None
+            errors.append(f"{symbol} 만기 조회 {status}: {message}")
+            continue
+        expirations = (payload or {}).get("expirations") or []
+        selected = select_option_expiration(expirations, day)
+        if not selected:
+            errors.append(f"{symbol}: {day} 기준 7~60일 만기 없음")
+            continue
+        expiration, dte = selected
+        time.sleep(delay)
+        status, chain = marketdata_get(
+            f"/options/chain/{symbol}/?date={day}&expiration={expiration}", api_key
+        )
+        time.sleep(delay)
+        if status not in (200, 203):
+            message = str((chain or {}).get("errmsg") or chain)[:160]
+            if status == 402 and "fully-closed" in message:
+                print(f"[INFO] 옵션 체인 {day} 아직 공개 전: {message}")
+                return None
+            errors.append(f"{symbol} 체인 조회 {status}: {message}")
+            continue
+        try:
+            stats = option_chain_stats(chain)
+        except Exception as error:  # noqa: BLE001
+            errors.append(f"{symbol} 체인 계산 실패: {error}")
+            continue
+        if stats["pcr"] is None and stats["skew"] is None:
+            errors.append(f"{symbol}: 유효한 옵션 값 없음")
+            continue
+        per_symbol.append({
+            "symbol": symbol,
+            "weight": weight,
+            "use_skew": use_skew,
+            "expiration": expiration,
+            "dte": dte,
+            "pcr": stats["pcr"],
+            "skew": stats["skew"] if use_skew else None,
+        })
+
+    if not per_symbol:
+        if errors:
+            print(f"[WARN] 옵션 하방 헤지 {day} 실패: {'; '.join(errors)}")
+        return None
+
+    pcr_items = [item for item in per_symbol if item["pcr"] is not None]
+    skew_items = [item for item in per_symbol if item["use_skew"] and item["skew"] is not None]
+    pcr = None
+    skew = None
+    if pcr_items:
+        weight_sum = sum(item["weight"] for item in pcr_items)
+        pcr = sum(item["weight"] * item["pcr"] for item in pcr_items) / weight_sum
+    if skew_items:
+        weight_sum = sum(item["weight"] for item in skew_items)
+        skew = sum(item["weight"] * item["skew"] for item in skew_items) / weight_sum
+
+    detail = ", ".join(
+        f"{item['symbol']} PCR {item['pcr']:.2f}·스큐 {item['skew']:.1f}%p({item['expiration']}, {item['dte']}일)"
+        if item["pcr"] is not None and item["skew"] is not None
+        else (
+            f"{item['symbol']} PCR {item['pcr']:.2f}({item['expiration']}, {item['dte']}일)"
+            if item["pcr"] is not None and not item["use_skew"]
+            else f"{item['symbol']} 일부 값 누락"
+        )
+        for item in per_symbol
+    )
+    if pcr is not None and skew is not None:
+        print(
+            f"[옵션] {day}: 가중 PCR {pcr:.3f}, 가중 스큐 {skew:.2f}%p "
+            f"({len(per_symbol)}종목) — {detail}"
+        )
+    else:
+        print(f"[옵션] {day}: 일부 지표만 계산됨 — {detail}")
+    if errors:
+        print(f"[WARN] 옵션 일부 실패 {day}: {'; '.join(errors)}")
+    return {"pcr": pcr, "skew": skew, "detail": per_symbol}
+
+
+def load_option_seed(path):
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError) as error:
+        print(f"[WARN] 옵션 시드 파일을 읽지 못했습니다({path}): {error}")
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    seed = {}
+    for day, item in payload.items():
+        if not isinstance(item, dict):
+            continue
+        pcr = to_float(item.get("pcr"))
+        skew = to_float(item.get("skew"))
+        if pcr is None and skew is None:
+            continue
+        seed[str(day)] = {"pcr": pcr, "skew": skew}
+    return seed
+
+
+def collect_option_hedge(existing, collected, sources, warnings, api_key, seed):
+    """옵션 하방 헤지 지표(OPT_PCR·OPT_SKEW)를 모아 collected에 넣는다.
+
+    - 기존 data.json 값과 시드(백필)를 바탕으로, 마지막 관측일 뒤에 빠진 거래일만
+      다시 받는다(최대 OPTION_HEDGE_MAX_CATCHUP일).
+    - 키가 없거나 API가 실패하면 기존 값을 그대로 유지하고 경고만 남긴다.
+    """
+    pcr_series = dict(existing_series(existing, "OPT_PCR"))
+    skew_series = dict(existing_series(existing, "OPT_SKEW"))
+    seeded = 0
+    for day, item in (seed or {}).items():
+        if item.get("pcr") is not None and day not in pcr_series:
+            pcr_series[day] = item["pcr"]
+            seeded += 1
+        if item.get("skew") is not None and day not in skew_series:
+            skew_series[day] = item["skew"]
+    if seeded:
+        print(f"[옵션] 백필 시드 {seeded}일치를 합쳤습니다.")
+
+    if not api_key:
+        warnings.append("MARKETDATA_API_KEY 없음: 옵션 하방 헤지 지표는 기존 값 유지")
+        print("[WARN] MARKETDATA_API_KEY 없음 → 옵션 하방 헤지 지표는 기존 값 유지")
+    else:
+        calendar = sorted(set(collected.get("SP500") or {}) | set(collected.get("KRE") or {}))
+        if not calendar:
+            calendar = sorted(collected.get("HYG") or collected.get("VIXCLS") or {})
+        today = datetime.now(timezone.utc).date().isoformat()
+        calendar = [day for day in calendar if day <= today]
+        latest_option = max(pcr_series) if pcr_series else None
+        if latest_option:
+            targets = [day for day in calendar if day > latest_option][-OPTION_HEDGE_MAX_CATCHUP:]
+        else:
+            targets = calendar[-1:]
+        if not targets:
+            print(f"[옵션] 새로 받을 거래일 없음 (최신 옵션 관측일 {latest_option})")
+        for day in targets:
+            try:
+                result = fetch_option_hedge_for_day(day, api_key)
+            except Exception as error:  # noqa: BLE001
+                warnings.append(f"옵션 하방 헤지 {day} 수집 실패({error})")
+                print(f"[WARN] 옵션 하방 헤지 {day} 수집 실패: {error}")
+                continue
+            if not result:
+                continue
+            if result["pcr"] is not None:
+                pcr_series[day] = result["pcr"]
+            if result["skew"] is not None:
+                skew_series[day] = result["skew"]
+
+    if pcr_series:
+        collected["OPT_PCR"] = pcr_series
+        sources["OPT_PCR"] = (
+            "MarketData.app 파생 (SPY·QQQ·HYG 가중 풋/콜 OI 비율, 약 30일 월물)"
+        )
+    if skew_series:
+        collected["OPT_SKEW"] = skew_series
+        sources["OPT_SKEW"] = (
+            "MarketData.app 파생 (SPY·QQQ·HYG 가중 25델타 풋−콜 IV 스큐, %p)"
+        )
+    if not pcr_series:
+        warnings.append("OPT_PCR 값 없음")
+    if not skew_series:
+        warnings.append("OPT_SKEW 값 없음")
+    return pcr_series, skew_series
 
 
 # --------------------------------------------------------------------------
@@ -517,6 +892,8 @@ def main():
     data_path = output_override or os.path.join(repo_root, "data.json")
     existing = load_existing(data_path)
     api_key = (os.environ.get("FRED_API_KEY") or "").strip()
+    marketdata_key = (os.environ.get("MARKETDATA_API_KEY") or "").strip()
+    option_seed = load_option_seed((os.environ.get("OPTIONS_HISTORY_FILE") or "").strip())
 
     history_years = HISTORY_KEEP_YEARS
     override_years = (os.environ.get("HISTORY_KEEP_YEARS") or "").strip()
@@ -674,6 +1051,10 @@ def main():
                 warnings.append(f"{name} 수집 실패({error}); 값 없음")
                 print(f"[WARN] {name} 수집 실패, 기존 값도 없음: {error}")
 
+    # 2-4) MarketData.app 옵션 하방 헤지: SPY·QQQ·HYG 약 30일 월물 1개 만기
+    # 키가 없거나 API가 실패하면 기존 data.json 값을 유지한다.
+    collect_option_hedge(existing, collected, sources, warnings, marketdata_key, option_seed)
+
     # 3) 파생 지표
     hy = collected.get("BAMLH0A0HYM2", {})
     ccc = collected.get("BAMLH0A3HYC", {})
@@ -787,6 +1168,11 @@ def main():
         else:
             warnings.append(f"{derived_id} 계산 불가")
 
+    for option_id, option_label in (("OPT_PCR", "옵션 풋/콜 비율"), ("OPT_SKEW", "옵션 IV 스큐")):
+        series = collected.get(option_id) or {}
+        if series:
+            print(f"[옵션] {option_id}: {len(series)}건, 최신 {max(series)}")
+
     collected = {key: value for key, value in collected.items() if value}
     if not collected:
         print("[FATAL] 수집된 시리즈가 없습니다. data.json을 변경하지 않습니다.")
@@ -860,6 +1246,15 @@ def main():
         age = (date.fromisoformat(latest_day) - date.fromisoformat(max(price_series))).days
         if age > 6:
             message = f"{label}: 최신 관측일이 {age}일 전 ({max(price_series)})"
+            warnings.append(message)
+            print(f"[WARN] {message}")
+    for option_id, option_label in (("OPT_PCR", "옵션 풋/콜 비율"), ("OPT_SKEW", "옵션 IV 스큐")):
+        option_series = collected.get(option_id) or {}
+        if not option_series:
+            continue
+        age = (date.fromisoformat(latest_day) - date.fromisoformat(max(option_series))).days
+        if age > OPTION_HEDGE_STALE_DAYS:
+            message = f"{option_label}: 최신 관측일이 {age}일 전 ({max(option_series)})"
             warnings.append(message)
             print(f"[WARN] {message}")
     if all(
