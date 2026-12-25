@@ -1061,6 +1061,13 @@ def build_dvol():
     }
 
 
+def dvol_comparable(obj):
+    """updatedAt·carriedOver 를 뺀 비교용 사본(값이 같으면 파일을 다시 쓰지 않는다)."""
+    if not isinstance(obj, dict):
+        return obj
+    return {key: value for key, value in obj.items() if key not in ("updatedAt", "carriedOver")}
+
+
 def shadow_v2_zone(score):
     """Shadow v2 점수를 5단계 구간(1 매우 안정 ~ 5 경보)에 맞춘다."""
     for zone in SHADOW_V2_ZONES:
@@ -1483,6 +1490,9 @@ def main():
             dvol = dict(previous_dvol, carriedOver=True)
             print("[WARN] DVOL 수집 실패 → 기존 data.json 의 dvol 값 유지")
     else:
+        # 값이 그대로면 updatedAt 도 그대로 둬서 무의미한 변경 판정을 막는다.
+        if isinstance(previous_dvol, dict) and dvol_comparable(previous_dvol) == dvol_comparable(dvol):
+            dvol["updatedAt"] = previous_dvol.get("updatedAt") or dvol["updatedAt"]
         print(
             f"[DVOL] {dvol['date']} {dvol['close']} ({dvol['zone']} {dvol['zoneLevel']}/5) · "
             f"1년 백분위 {dvol['pctile1y']}% · 전체 {dvol['pctileAll']}% · 7일 {dvol['chg7Pct']}% · "
