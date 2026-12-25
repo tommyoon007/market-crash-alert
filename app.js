@@ -2386,6 +2386,82 @@ function renderRiskHistoryHTML(score) {
 
 
 /* =========================
+   크립토 스트레스 (참고 · 점수 미반영) — BTC DVOL
+========================= */
+
+// 5단계 구간 경계 45·65·80 은 DVOL 백테스트 구간(<45 / 45~65 / 65~80 / ≥80)과 같다.
+const DVOL_ZONES = [
+    { level: 1, label: "매우 낮음", range: "<40", color: "#4cc9a4" },
+    { level: 2, label: "낮음", range: "40~45", color: "#58a6ff" },
+    { level: 3, label: "보통", range: "45~65", color: "#f0c75e" },
+    { level: 4, label: "높음", range: "65~80", color: "#f2994a" },
+    { level: 5, label: "극단", range: "≥80", color: "#ff5c6c" }
+];
+
+function dvolZoneOf(value) {
+    if (!Number.isFinite(value)) return null;
+    if (value < 40) return DVOL_ZONES[0];
+    if (value < 45) return DVOL_ZONES[1];
+    if (value < 65) return DVOL_ZONES[2];
+    if (value < 80) return DVOL_ZONES[3];
+    return DVOL_ZONES[4];
+}
+
+function dvolCardHTML() {
+    const title = `🌪️ 크립토 스트레스 <span class="dvol-ref">참고 · 점수 미반영</span>`;
+    const dv = marketData ? marketData.dvol : null;
+    const close = dv ? Number(dv.close) : NaN;
+
+    if (!dv || !Number.isFinite(close)) {
+        return `
+            <section class="dvol-card">
+                <div class="dvol-title">${title}</div>
+                <p class="dvol-note">BTC DVOL 데이터를 아직 받지 못했습니다. (표시 전용 · 21지표 위험지수에는 반영하지 않습니다)</p>
+            </section>
+        `;
+    }
+
+    const zone = dvolZoneOf(close);
+    const pct1y = Number(dv.pctile1y);
+    const chg7 = Number(dv.chg7Pct);
+    const surge = Number.isFinite(chg7) && chg7 >= 20;
+    const riskScore = calculateRisk();
+    const calmHigh = Number.isFinite(riskScore) && riskScore < 35 && close >= 65;
+
+    const segs = DVOL_ZONES.map(z =>
+        `<i class="${z.level <= zone.level ? "on" : ""}${z.level === zone.level ? " cur" : ""}"` +
+        ` style="background:${z.color};color:${z.color}"></i>`
+    ).join("");
+
+    const chgText = Number.isFinite(chg7)
+        ? `${chg7 > 0 ? "▲ +" : chg7 < 0 ? "▼ " : "± "}${chg7.toFixed(1)}%`
+        : "—";
+    const chgClass = Number.isFinite(chg7) && chg7 > 0 ? "change-up" : Number.isFinite(chg7) && chg7 < 0 ? "change-down" : "change-neutral";
+    const surgeBadge = surge ? `<span class="dvol-surge">▲ 급등 +${chg7.toFixed(1)}%</span>` : "";
+
+    return `
+        <section class="dvol-card">
+            <div class="dvol-head">
+                <div class="dvol-title">${title}</div>
+                <span class="dvol-badge" style="color:${zone.color};border-color:${zone.color}">${zone.label} ${zone.level}/5</span>
+            </div>
+            <div class="dvol-main">
+                <div class="dvol-value" style="color:${zone.color}">${close.toFixed(1)}</div>
+                <div class="dvol-meta">
+                    <div><span>최근 1년 백분위</span><strong>${Number.isFinite(pct1y) ? pct1y.toFixed(1) + "%" : "—"}</strong></div>
+                    <div><span>7일 변화</span><strong class="${chgClass}">${chgText}</strong></div>
+                    ${surgeBadge ? `<div class="dvol-surge-box">${surgeBadge}</div>` : ""}
+                </div>
+            </div>
+            <div class="dvol-gauge" role="img" aria-label="DVOL 5단계 게이지 ${zone.level}/5 ${zone.label}">${segs}</div>
+            <div class="dvol-scale"><span>매우 낮음 &lt;40</span><span>낮음 40~45</span><span>보통 45~65</span><span>높음 65~80</span><span>극단 ≥80</span></div>
+            <p class="dvol-note">평온(&lt;35)+DVOL≥65 시 30일 BTC 평균 −7.88%${calmHigh ? ' · <b class="dvol-flag">현재 이 구간에 해당</b>' : ""} · BTC 전용 지표라 21지표 위험지수에는 넣지 않습니다(상관 0.41) · 기준일 ${dv.date || "—"} · 데이터 Deribit DVOL</p>
+        </section>
+    `;
+}
+
+
+/* =========================
    대시보드
 ========================= */
 
@@ -2421,6 +2497,8 @@ function renderDashboard() {
         <div class="dashboard">
 
             ${historyPanel}
+
+            ${dvolCardHTML()}
 
             ${cards}
 
