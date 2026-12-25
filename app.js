@@ -2462,6 +2462,133 @@ function dvolCardHTML() {
 
 
 /* =========================
+   선행 비중 게이지 (Shadow v2) · 참고 · 점수 미반영
+========================= */
+
+// 5단계 구간 경계 25·45·65·80 은 백테스트의 p80 경보(≥80)와 맞춘 표시용 구간이다.
+const SHADOW_V2_ZONES = [
+    { level: 1, label: "매우 안정", range: "<25", color: "#4cc9a4" },
+    { level: 2, label: "안정", range: "25~45", color: "#58a6ff" },
+    { level: 3, label: "보통", range: "45~65", color: "#f0c75e" },
+    { level: 4, label: "주의", range: "65~80", color: "#f2994a" },
+    { level: 5, label: "경보", range: "≥80", color: "#ff5c6c" }
+];
+
+const SHADOW_V2_ALLOC_FALLBACK = [
+    { level: 2, stock: 75, bond: 15, cash: 10 },
+    { level: 3, stock: 65, bond: 20, cash: 15 },
+    { level: 4, stock: 55, bond: 20, cash: 25 },
+    { level: 5, stock: 45, bond: 25, cash: 30 }
+];
+
+function shadowV2ZoneOf(score) {
+    if (!Number.isFinite(score)) return null;
+    if (score < 25) return SHADOW_V2_ZONES[0];
+    if (score < 45) return SHADOW_V2_ZONES[1];
+    if (score < 65) return SHADOW_V2_ZONES[2];
+    if (score < 80) return SHADOW_V2_ZONES[3];
+    return SHADOW_V2_ZONES[4];
+}
+
+function shadowV2AllocOf(level) {
+    return SHADOW_V2_ALLOC_FALLBACK.find(item => level <= item.level) ||
+        SHADOW_V2_ALLOC_FALLBACK[SHADOW_V2_ALLOC_FALLBACK.length - 1];
+}
+
+function shadowV2CardHTML() {
+    const title = `🔭 선행 비중 게이지 (Shadow v2) <span class="sv2-ref">참고 · 점수 미반영</span>`;
+    const sv = marketData ? marketData.shadowV2 : null;
+    const score = sv ? Number(sv.score) : NaN;
+
+    if (!sv || !Number.isFinite(score)) {
+        return `
+            <section class="sv2-card">
+                <div class="sv2-title">${title}</div>
+                <p class="sv2-note">Shadow v2 데이터를 아직 받지 못했습니다. (표시 전용 · 21지표 위험지수에는 반영하지 않습니다)</p>
+            </section>
+        `;
+    }
+
+    const zone = shadowV2ZoneOf(score);
+    const guide = sv.allocationGuide || {};
+    const fallback = shadowV2AllocOf(zone.level);
+    const stock = Number.isFinite(Number(guide.stock)) ? Number(guide.stock) : fallback.stock;
+    const bond = Number.isFinite(Number(guide.bond)) ? Number(guide.bond) : fallback.bond;
+    const cash = Number.isFinite(Number(guide.cash)) ? Number(guide.cash) : fallback.cash;
+    const allocLabel = guide.label || "예시 참고 가이드";
+
+    const dfiiBp = Number(sv.dfii10Chg63bp);
+    const dfiiPct = Number(sv.dfiiPct);
+    const liqChg = Number(sv.netLiqChg13Pct);
+    const liqPct = Number(sv.liqPct);
+    const backtest = sv.backtest || {};
+    const alertProb = Number(backtest.alertDropProb63d);
+    const baseProb = Number(backtest.baseDropProb63d);
+
+    const segs = SHADOW_V2_ZONES.map(z =>
+        `<i class="${z.level <= zone.level ? "on" : ""}${z.level === zone.level ? " cur" : ""}"` +
+        ` style="background:${z.color};color:${z.color}"></i>`
+    ).join("");
+
+    // 실질금리 상승 = 위험↑(빨강), 순유동성 하락 = 위험↑(빨강).
+    const dfiiText = Number.isFinite(dfiiBp)
+        ? `${dfiiBp > 0 ? "▲ +" : dfiiBp < 0 ? "▼ " : "± "}${dfiiBp.toFixed(1)}bp`
+        : "—";
+    const dfiiClass = Number.isFinite(dfiiBp) && dfiiBp > 0 ? "change-up" : Number.isFinite(dfiiBp) && dfiiBp < 0 ? "change-down" : "change-neutral";
+    const liqText = Number.isFinite(liqChg)
+        ? `${liqChg > 0 ? "▲ +" : liqChg < 0 ? "▼ " : "± "}${liqChg.toFixed(2)}%`
+        : "—";
+    const liqClass = Number.isFinite(liqChg) && liqChg < 0 ? "change-up" : Number.isFinite(liqChg) && liqChg > 0 ? "change-down" : "change-neutral";
+
+    const scaleLabels = SHADOW_V2_ZONES.map(z => `<span>${z.label} ${z.range}</span>`).join("");
+
+    return `
+        <section class="sv2-card">
+            <div class="sv2-head">
+                <div class="sv2-title">${title}</div>
+                <span class="sv2-badge" style="color:${zone.color};border-color:${zone.color}">${zone.label} ${zone.level}/5</span>
+            </div>
+            <div class="sv2-main">
+                <div class="sv2-score-box">
+                    <div class="sv2-score" style="color:${zone.color}">${score.toFixed(1)}</div>
+                    <div class="sv2-score-max">/ 100</div>
+                </div>
+                <div class="sv2-alloc">
+                    <div class="sv2-alloc-head"><span>주식 · 채권 · 현금 비중 예시</span><b>${allocLabel}</b></div>
+                    <div class="sv2-alloc-bar" role="img" aria-label="주식 ${stock}% · 채권 ${bond}% · 현금 ${cash}%">
+                        <i class="sv2-stock" style="flex:${Math.max(stock, 0.01)} 1 0"></i>
+                        <i class="sv2-bond" style="flex:${Math.max(bond, 0.01)} 1 0"></i>
+                        <i class="sv2-cash" style="flex:${Math.max(cash, 0.01)} 1 0"></i>
+                    </div>
+                    <div class="sv2-alloc-legend">
+                        <span><i class="sv2-dot sv2-stock"></i>주식 <strong>${stock}%</strong></span>
+                        <span><i class="sv2-dot sv2-bond"></i>채권 <strong>${bond}%</strong></span>
+                        <span><i class="sv2-dot sv2-cash"></i>현금 <strong>${cash}%</strong></span>
+                    </div>
+                </div>
+            </div>
+            <div class="sv2-gauge" role="img" aria-label="Shadow v2 5단계 게이지 ${zone.level}/5 ${zone.label}">${segs}</div>
+            <div class="sv2-scale">${scaleLabels}</div>
+            <div class="sv2-grid">
+                <div class="sv2-mini">
+                    <span>10년 실질금리 3M 변화</span>
+                    <strong class="${dfiiClass}">${dfiiText}</strong>
+                    <em>백분위 ${Number.isFinite(dfiiPct) ? dfiiPct.toFixed(1) + "%" : "—"} · ${sv.dfii10Date || "—"}</em>
+                </div>
+                <div class="sv2-mini">
+                    <span>연준 순유동성 13주 변화</span>
+                    <strong class="${liqClass}">${liqText}</strong>
+                    <em>백분위 ${Number.isFinite(liqPct) ? liqPct.toFixed(1) + "%" : "—"} · ${sv.netLiqDate || "—"}</em>
+                </div>
+            </div>
+            <p class="sv2-alloc-note">${guide.note || "예시 참고 가이드(점수 미반영·절대 공식 아님)"}</p>
+            <p class="sv2-note">20년 검증 통과 2지표 조합 · p80↑ 경보 시 63일 내 −5% 확률 ${Number.isFinite(alertProb) ? alertProb.toFixed(1) : "55.4"}% vs 평상시 ${Number.isFinite(baseProb) ? baseProb.toFixed(1) : "24.0"}% (예시 가이드 · 본 점수 미반영)${sv.carriedOver ? " · 이전 값 유지" : ""} · 기준일 ${sv.asOf || "—"} · 데이터 FRED</p>
+        </section>
+    `;
+}
+
+
+/* =========================
    대시보드
 ========================= */
 
@@ -2499,6 +2626,8 @@ function renderDashboard() {
             ${historyPanel}
 
             ${dvolCardHTML()}
+
+            ${shadowV2CardHTML()}
 
             ${cards}
 

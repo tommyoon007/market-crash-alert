@@ -23,6 +23,9 @@
     환경변수로만 읽고 로그·URL·파일에 남기지 않는다.
   - Deribit BTC 변동성 지수(DVOL, 1D) — 표시 전용 참고(최상위 dvol, 위험지수·가중치 미반영).
     data 시리즈(payload_series)에 넣지 않는다.
+  - Shadow v2 선행 비중 게이지 — 표시 전용 참고(최상위 shadowV2, 위험지수·가중치·알림 미반영).
+    DFII10 63거래일 변화 + 연준 순유동성 13주 변화율을 2014년~ 분포 백분위로 바꿔 60:40 가중.
+    data 시리즈(payload_series)에 넣지 않는다.
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
@@ -169,6 +172,41 @@ DVOL_ZONES = [
     {"level": 4, "key": "high", "label": "높음", "min": 65, "max": 80, "range": "65~80"},
     {"level": 5, "key": "extreme", "label": "극단", "min": 80, "max": None, "range": "≥80"},
 ]
+
+# Shadow v2 (선행 비중 게이지) — 표시 전용 참고(위험지수·가중치·알림 미반영).
+# 20년 백테스트(work/crash-20y-backtest/REPORT.md)에서 전·후반 10년을 모두 통과한 2지표 조합.
+SHADOW_V2_START = "2014-01-01"     # 백분위 분포 기준 시작일(NET_LIQ 공식 이력이 2014년부터)
+SHADOW_V2_DFII_STEP = 63           # DFII10 63거래일(3개월) 변화
+SHADOW_V2_DFII_WEIGHT = 0.60
+SHADOW_V2_LIQ_WEIGHT = 0.40
+SHADOW_V2_ZONES = [
+    {"level": 1, "key": "veryCalm", "label": "매우 안정", "min": None, "max": 25, "range": "<25"},
+    {"level": 2, "key": "calm", "label": "안정", "min": 25, "max": 45, "range": "25~45"},
+    {"level": 3, "key": "normal", "label": "보통", "min": 45, "max": 65, "range": "45~65"},
+    {"level": 4, "key": "caution", "label": "주의", "min": 65, "max": 80, "range": "65~80"},
+    {"level": 5, "key": "alert", "label": "경보", "min": 80, "max": None, "range": "≥80"},
+]
+# 주식·채권·현금 비중 예시(표시 전용 문구 · 절대 공식 아님).
+SHADOW_V2_ALLOCATIONS = [
+    {"maxLevel": 2, "label": "기본 공격 비중 유지", "stock": 75, "bond": 15, "cash": 10},
+    {"maxLevel": 3, "label": "기본 비중 유지", "stock": 65, "bond": 20, "cash": 15},
+    {"maxLevel": 4, "label": "방어 준비 — 현금·단기채 조금 확대", "stock": 55, "bond": 20, "cash": 25},
+    {"maxLevel": 5, "label": "경보 — 조정 확률 2.3배 구간, 방어 강화", "stock": 45, "bond": 25, "cash": 30},
+]
+SHADOW_V2_ALLOCATION_NOTE = "예시 참고 가이드(점수 미반영·절대 공식 아님)"
+# 백테스트 근거 수치(2014~2026, 63거래일 전방). 표시 문구·검증용으로만 저장한다.
+SHADOW_V2_BACKTEST = {
+    "period": "2014~2026",
+    "lookaheadDays": 63,
+    "corr63d": -0.29,
+    "alertThreshold": "p80",
+    "alertDropProb63d": 55.4,
+    "baseDropProb63d": 24.0,
+    "dropMultiple": 2.3,
+    "alertFwd63d": 0.39,
+    "baseFwd63d": 3.67,
+    "falsePositivePct": 14.5,
+}
 
 
 # --------------------------------------------------------------------------
@@ -1023,6 +1061,102 @@ def build_dvol():
     }
 
 
+def shadow_v2_zone(score):
+    """Shadow v2 점수를 5단계 구간(1 매우 안정 ~ 5 경보)에 맞춘다."""
+    for zone in SHADOW_V2_ZONES:
+        low, high = zone["min"], zone["max"]
+        if (low is None or score >= low) and (high is None or score < high):
+            return zone
+    return SHADOW_V2_ZONES[-1]
+
+
+def shadow_v2_allocation(level):
+    for guide in SHADOW_V2_ALLOCATIONS:
+        if level <= guide["maxLevel"]:
+            return guide
+    return SHADOW_V2_ALLOCATIONS[-1]
+
+
+def percentile_rank(values, current):
+    """분포에서 current 이하 값의 비율(0~100)."""
+    if not values or current is None:
+        return None
+    below = sum(1 for value in values if value <= current)
+    return round(below / len(values) * 100.0, 1)
+
+
+def shadow_v2_comparable(obj):
+    """updatedAt·carriedOver 를 뺀 비교용 사본(값이 같으면 파일을 다시 쓰지 않는다)."""
+    if not isinstance(obj, dict):
+        return obj
+    return {key: value for key, value in obj.items() if key not in ("updatedAt", "carriedOver")}
+
+
+def build_shadow_v2(dfii_series, net_liq_changes):
+    """Shadow v2 (선행 비중 게이지, 표시 전용) 객체. 입력이 모자라면 None.
+
+    - DFII10 63거래일(3개월) 변화(%p): 값 ↑ = 위험 ↑
+    - NET_LIQ_CHG13 13주 변화율(%): 값 ↓ = 위험 ↑ 이므로 부호를 뒤집어 위험 방향으로 쓴다.
+    - 각각 2014-01-01 이후 분포의 백분위(0~100)로 바꿔 0.60·0.40 가중평균이 score.
+    """
+    if not dfii_series or not net_liq_changes:
+        return None
+
+    dfii_change = derived_change(dfii_series, SHADOW_V2_DFII_STEP)
+    dfii_risk = {
+        day: value for day, value in dfii_change.items()
+        if day >= SHADOW_V2_START
+    }
+    liq_risk = {
+        day: -value for day, value in net_liq_changes.items()
+        if day >= SHADOW_V2_START
+    }
+    if not dfii_risk or not liq_risk:
+        return None
+
+    dfii_date = max(dfii_risk)
+    liq_date = max(liq_risk)
+    dfii_value = dfii_risk[dfii_date]
+    dfii_pct = percentile_rank(list(dfii_risk.values()), dfii_value)
+    liq_pct = percentile_rank(list(liq_risk.values()), liq_risk[liq_date])
+    if dfii_pct is None or liq_pct is None:
+        return None
+
+    score = round(SHADOW_V2_DFII_WEIGHT * dfii_pct + SHADOW_V2_LIQ_WEIGHT * liq_pct, 1)
+    zone = shadow_v2_zone(score)
+    guide = shadow_v2_allocation(zone["level"])
+
+    return {
+        "asOf": max(dfii_date, liq_date),
+        "dfii10Date": dfii_date,
+        "dfii10Close": round(dfii_series[dfii_date], 2),
+        "dfii10Chg63bp": round(dfii_value * 100.0, 1),
+        "dfiiPct": dfii_pct,
+        "netLiqDate": liq_date,
+        "netLiqChg13Pct": round(net_liq_changes[liq_date], 2),
+        "liqPct": liq_pct,
+        "score": score,
+        "zone": zone["label"],
+        "zoneLevel": zone["level"],
+        "zoneKey": zone["key"],
+        "zoneRange": zone["range"],
+        "zoneScale": "매우 안정 <25 / 안정 25~45 / 보통 45~65 / 주의 65~80 / 경보 ≥80",
+        "allocationGuide": {
+            "label": guide["label"],
+            "stock": guide["stock"],
+            "bond": guide["bond"],
+            "cash": guide["cash"],
+            "note": SHADOW_V2_ALLOCATION_NOTE,
+        },
+        "weights": {"dfii10": SHADOW_V2_DFII_WEIGHT, "netLiq": SHADOW_V2_LIQ_WEIGHT},
+        "percentileFrom": SHADOW_V2_START,
+        "percentileSamples": {"dfii10": len(dfii_risk), "netLiq": len(liq_risk)},
+        "backtest": SHADOW_V2_BACKTEST,
+        "source": "FRED (DFII10 63거래일 변화 · WALCL−WTREGEN−RRPONTSYD 13주 변화율, 2014년~ 분포 백분위)",
+        "updatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+
+
 def main():
     repo_root = os.path.dirname(os.path.abspath(__file__))
     output_override = (os.environ.get("DATA_JSON_PATH") or "").strip()
@@ -1041,6 +1175,7 @@ def main():
     collected = {}
     sources = {}
     warnings = []
+    fresh_fred = set()   # 이번 실행에서 FRED로 새로 받은 시리즈(Shadow v2 계산 자격)
 
     # 1) FRED
     for name, series_id, group, max_delay in FRED_SERIES:
@@ -1052,6 +1187,7 @@ def main():
                 raise RuntimeError(f"{series_id}: 관측치 {len(series)}개로 너무 적음")
             collected[series_id] = series
             sources[series_id] = source
+            fresh_fred.add(series_id)
             print(
                 f"[FRED] {name} ({series_id}): {len(series)}건, "
                 f"{min(series)}~{max(series)}"
@@ -1353,6 +1489,30 @@ def main():
             f"{dvol['historyDays']}일 ({dvol['historyFrom']}~)"
         )
 
+    # 4-3) Shadow v2 (선행 비중 게이지) — 표시 전용 참고(위험지수·가중치·알림 미반영)
+    # data 시리즈(payload_series)에 넣지 않고 최상위 shadowV2 필드로만 저장한다.
+    # DFII10·순유동성 원자료를 이번 실행에서 FRED로 새로 받았을 때만 다시 계산한다
+    # (기존 data.json 폴백은 5년으로 잘린 값이라 2014년~ 백분위 분포로 쓸 수 없다).
+    print("[SHADOW_V2] 선행 비중 게이지(Shadow v2) 계산...")
+    previous_shadow_v2 = existing.get("shadowV2") if isinstance(existing, dict) else None
+    shadow_v2 = None
+    if "DFII10" in fresh_fred and len(net_liq_inputs) == len(NET_LIQ_SERIES) and net_liq_changes:
+        shadow_v2 = build_shadow_v2(collected.get("DFII10"), net_liq_changes)
+    if shadow_v2 is not None:
+        # 값이 그대로면 updatedAt 도 그대로 둬서 무의미한 변경 판정을 막는다.
+        if isinstance(previous_shadow_v2, dict) and shadow_v2_comparable(previous_shadow_v2) == shadow_v2_comparable(shadow_v2):
+            shadow_v2["updatedAt"] = previous_shadow_v2.get("updatedAt") or shadow_v2["updatedAt"]
+        print(
+            f"[SHADOW_V2] {shadow_v2['asOf']} score {shadow_v2['score']} "
+            f"({shadow_v2['zone']} {shadow_v2['zoneLevel']}/5) · "
+            f"실질금리 3M {shadow_v2['dfii10Chg63bp']}bp 백분위 {shadow_v2['dfiiPct']}% · "
+            f"순유동성 13주 {shadow_v2['netLiqChg13Pct']}% 백분위 {shadow_v2['liqPct']}% · "
+            f"주식 {shadow_v2['allocationGuide']['stock']} · 채권 {shadow_v2['allocationGuide']['bond']} · 현금 {shadow_v2['allocationGuide']['cash']}"
+        )
+    elif isinstance(previous_shadow_v2, dict) and previous_shadow_v2.get("score") is not None:
+        shadow_v2 = dict(previous_shadow_v2, carriedOver=True)
+        print("[WARN] Shadow v2 계산 실패(FRED) → 기존 data.json 의 shadowV2 값 유지")
+
     # 5) 값 변화 검사 — 실제 지표가 바뀌지 않았으면 쓰지 않는다
     changed = existing is None or existing.get("schema") != SCHEMA
     if not changed:
@@ -1369,6 +1529,8 @@ def main():
                     changed = True
                     break
         if not changed and (existing.get("dvol") or None) != (dvol or None):
+            changed = True
+        if not changed and (existing.get("shadowV2") or None) != (shadow_v2 or None):
             changed = True
 
     # 6) 신선도 검증 — 실패시키지 않고 경고만 남긴다
@@ -1439,6 +1601,9 @@ def main():
 
     if dvol:
         payload["dvol"] = dvol
+
+    if shadow_v2:
+        payload["shadowV2"] = shadow_v2
 
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
