@@ -1576,3 +1576,25 @@ p {
 .sv2-alloc-note { margin: 8px 0 0; color: #8fa3c0; font-size: 9px; }
 .sv2-note { margin: 5px 0 0; color: #91a4be; font-size: 10px; line-height: 1.55; }
 @media (max-width: 420px) { .sv2-card { padding: 11px; } .sv2-score { font-size: 28px; } .sv2-scale span { font-size: 7px; } }
+
+
+/* 📊 CBOE 일일 거래량 PCR (참고 · 점수 미반영) 카드 */
+.pcr-card { min-width: 0; padding: 13px; border: 1px solid #2f4361; border-radius: 12px; background: #111b2e; }
+.pcr-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.pcr-title { min-width: 0; color: #dce8f7; font-size: 15px; font-weight: bold; letter-spacing: -0.3px; }
+.pcr-ref { display: inline-block; margin-left: 4px; padding: 2px 6px; border: 1px solid #3d5578; border-radius: 8px; color: #9fb3cf; font-size: 9px; font-weight: bold; white-space: nowrap; }
+.pcr-badge { flex-shrink: 0; padding: 3px 8px; border: 1px solid #3d5578; border-radius: 12px; font-size: 10px; font-weight: bold; white-space: nowrap; }
+.pcr-main { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.pcr-value { font-size: 32px; font-weight: 800; line-height: 1; letter-spacing: -0.5px; }
+.pcr-meta { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.pcr-meta > div { min-width: 0; padding: 5px 8px; background: #0a1424; border: 1px solid #223451; border-radius: 7px; }
+.pcr-meta span { display: block; color: #8fa3c0; font-size: 8px; }
+.pcr-meta strong { display: block; margin-top: 2px; font-size: 12px; font-weight: bold; white-space: nowrap; }
+.pcr-gauge { display: flex; gap: 4px; margin-top: 10px; }
+.pcr-gauge i { flex: 1 1 0; min-width: 0; height: 8px; border-radius: 2px; display: block; opacity: 0.2; }
+.pcr-gauge i.on { opacity: 1; }
+.pcr-gauge i.cur { box-shadow: 0 0 7px currentColor; }
+.pcr-scale { display: flex; gap: 4px; margin-top: 3px; }
+.pcr-scale span { flex: 1 1 0; min-width: 0; color: #8fa3c0; font-size: 8px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pcr-note { margin: 9px 0 0; color: #91a4be; font-size: 10px; line-height: 1.55; }
+@media (max-width: 420px) { .pcr-card { padding: 11px; } .pcr-value { font-size: 28px; } .pcr-scale span { font-size: 7px; } }

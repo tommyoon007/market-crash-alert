@@ -2589,6 +2589,81 @@ function shadowV2CardHTML() {
 
 
 /* =========================
+   CBOE 일일 거래량 PCR · 참고 · 점수 미반영
+========================= */
+
+// 5단계 구간 경계 0.73·0.82·0.94·1.03 은 2026년 247거래일 TOTAL 분포의 분위수(p5·p25·p75·p95).
+// 방향: 1 극단 공포(풋 쏠림·바닥 체크) ↔ 3 중립 ↔ 5 극단 낙관(콜 쏠림·과열).
+const PCR_ZONES = [
+    { level: 1, label: "극단 공포", range: "≥1.03", color: "#4cc9a4" },
+    { level: 2, label: "공포", range: "0.94~1.03", color: "#58a6ff" },
+    { level: 3, label: "중립", range: "0.82~0.94", color: "#f0c75e" },
+    { level: 4, label: "낙관", range: "0.73~0.82", color: "#f2994a" },
+    { level: 5, label: "극단 낙관", range: "<0.73", color: "#ff5c6c" }
+];
+
+function pcrZoneOfLevel(level) {
+    return PCR_ZONES.find(z => z.level === level) || PCR_ZONES[2];
+}
+
+function pcrCardHTML() {
+    const title = `📊 CBOE 일일 PCR (참고) <span class="pcr-ref">점수 미반영</span>`;
+    const pcr = marketData ? marketData.cboePcr : null;
+    const total = pcr ? Number(pcr.total) : NaN;
+
+    if (!pcr || !Number.isFinite(total)) {
+        return `
+            <section class="pcr-card">
+                <div class="pcr-title">${title}</div>
+                <p class="pcr-note">CBOE 일일 거래량 PCR 데이터를 아직 받지 못했습니다. (표시 전용 · 21지표 위험지수에는 반영하지 않습니다)</p>
+            </section>
+        `;
+    }
+
+    const level = Number(pcr.zoneLevel) || 3;
+    const zone = pcrZoneOfLevel(level);
+    const pct1y = Number(pcr.pctile1y);
+    const prev = Number(pcr.prevTotal);
+    const delta = Number.isFinite(prev) ? total - prev : NaN;
+    const index = Number(pcr.index);
+    const equity = Number(pcr.equity);
+    const prevDate = pcr.prevDate ? String(pcr.prevDate).slice(5) : "—";
+
+    const deltaText = Number.isFinite(delta)
+        ? `${delta > 0 ? "▲ +" : delta < 0 ? "▼ " : "± "}${delta.toFixed(2)}`
+        : "—";
+
+    const segs = PCR_ZONES.map(z =>
+        `<i class="${z.level === level ? "on cur" : ""}"` +
+        ` style="background:${z.color};color:${z.color}"></i>`
+    ).join("");
+    const scaleLabels = PCR_ZONES.map(z => `<span>${z.label} ${z.range}</span>`).join("");
+
+    return `
+        <section class="pcr-card">
+            <div class="pcr-head">
+                <div class="pcr-title">${title}</div>
+                <span class="pcr-badge" style="color:${zone.color};border-color:${zone.color}">${pcr.zone || zone.label} ${level}/5</span>
+            </div>
+            <div class="pcr-main">
+                <div class="pcr-value" style="color:${zone.color}">${total.toFixed(2)}</div>
+                <div class="pcr-meta">
+                    <div><span>1년 백분위</span><strong>${Number.isFinite(pct1y) ? pct1y.toFixed(1) + "%" : "—"}</strong></div>
+                    <div><span>전일 (${prevDate})</span><strong>${Number.isFinite(prev) ? prev.toFixed(2) : "—"}</strong></div>
+                    <div><span>전일 대비</span><strong class="change-neutral">${deltaText}</strong></div>
+                    <div><span>INDEX PCR</span><strong>${Number.isFinite(index) ? index.toFixed(2) : "—"}</strong></div>
+                    <div><span>EQUITY PCR</span><strong>${Number.isFinite(equity) ? equity.toFixed(2) : "—"}</strong></div>
+                </div>
+            </div>
+            <div class="pcr-gauge" role="img" aria-label="CBOE 거래량 PCR 5단계 신호등 ${level}/5 ${pcr.zone || zone.label}">${segs}</div>
+            <div class="pcr-scale">${scaleLabels}</div>
+            <p class="pcr-note">거래량 기준 TOTAL · INDEX · EQUITY (OI 기준 PCR 제외) · 1 극단 공포(풋 쏠림·바닥 체크) ↔ 5 극단 낙관(콜 쏠림·과열) · 구간 경계 = 2026년 247거래일 분위수(p5 0.73 / p25 0.82 / p75 0.94 / p95 1.03) · 점수 미반영 · 조기폐장일 노이즈 유의${pcr.carriedOver ? " · 이전 값 유지" : ""} · 기준일 ${pcr.date || "—"} · 데이터 CBOE Daily Market Statistics</p>
+        </section>
+    `;
+}
+
+
+/* =========================
    대시보드
 ========================= */
 
@@ -2628,6 +2703,8 @@ function renderDashboard() {
             ${dvolCardHTML()}
 
             ${shadowV2CardHTML()}
+
+            ${pcrCardHTML()}
 
             ${cards}
 

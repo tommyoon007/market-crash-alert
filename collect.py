@@ -26,6 +26,10 @@
   - Shadow v2 선행 비중 게이지 — 표시 전용 참고(최상위 shadowV2, 위험지수·가중치·알림 미반영).
     DFII10 63거래일 변화 + 연준 순유동성 13주 변화율을 2014년~ 분포 백분위로 바꿔 60:40 가중.
     data 시리즈(payload_series)에 넣지 않는다.
+  - CBOE 일일 시장 통계(거래량 기준 Put/Call Ratio) — 표시 전용 참고(최상위 cboePcr, 위험지수·가중치 미반영).
+    직전 수집일 다음 날부터 어제(ET)까지 평일 하루 1파일. 거래량 기준 TOTAL·INDEX·EQUITY 만 쓰고
+    OI 기준 PCR 은 제외한다. 콜드 스타트 씨앗은 cboe_pcr_seed.json(2026년 247거래일).
+    data 시리즈(payload_series)에 넣지 않는다.
 
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
@@ -53,6 +57,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 SCHEMA = 2
 HISTORY_KEEP_YEARS = 5
@@ -207,6 +212,28 @@ SHADOW_V2_BACKTEST = {
     "baseFwd63d": 3.67,
     "falsePositivePct": 14.5,
 }
+
+# CBOE 일일 시장 통계(거래량 기준 Put/Call Ratio) — 무료·키 불필요, 표시 전용 참고(점수 미반영).
+#   URL: https://cdn.cboe.com/data/us/options/market_statistics/daily/{YYYY-MM-DD}_daily_options
+#   거래일 200(JSON, 4~8KB) · 주말·휴장일·미게시 403(AccessDenied). 미국장 마감 뒤 다음 날
+#   02:20~02:35 UTC경 게시. OI 기준 PCR 은 2026년 내내 0.72~0.79로 거의 움직이지 않아 제외하고
+#   거래량 기준 TOTAL · INDEX · EQUITY 3개만 쓴다.
+#   구간은 2026년 247거래일 TOTAL 분포의 분위수(p5 0.73 / p25 0.82 / p75 0.94 / p95 1.03).
+#   방향: 1 극단 공포(풋 쏠림 · 바닥 체크) ↔ 3 중립 ↔ 5 극단 납관(콜 쏠림 · 과열).
+CBOE_PCR_URL = "https://cdn.cboe.com/data/us/options/market_statistics/daily/{date}_daily_options"
+CBOE_PCR_TIMEOUT = 20
+CBOE_PCR_HISTORY_KEEP = 300      # data.json 에 보관할 최근 거래일 수
+CBOE_PCR_SEED_FILE = "cboe_pcr_seed.json"   # 콜드 스타트 씨앗(2026년 247거래일)
+CBOE_PCR_LOOKBACK_DAYS = 14      # 직전 수집일 다음 날부터 훑어볼 최대 일수
+CBOE_PCR_PCTILE_DAYS = 252       # 1년 백분위 분포(거래일 기준)
+CBOE_PCR_ZONES = [
+    {"level": 1, "key": "extremeFear", "label": "극단 공포", "min": 1.03, "max": None, "range": "≥1.03"},
+    {"level": 2, "key": "fear", "label": "공포", "min": 0.94, "max": 1.03, "range": "0.94~1.03"},
+    {"level": 3, "key": "neutral", "label": "중립", "min": 0.82, "max": 0.94, "range": "0.82~0.94"},
+    {"level": 4, "key": "greed", "label": "낙관", "min": 0.73, "max": 0.82, "range": "0.73~0.82"},
+    {"level": 5, "key": "extremeGreed", "label": "극단 낙관", "min": None, "max": 0.73, "range": "<0.73"},
+]
+CBOE_PCR_ZONE_SCALE = "극단 공포 ≥1.03 / 공포 0.94~1.03 / 중립 0.82~0.94 / 낙관 0.73~0.82 / 극단 낙관 <0.73"
 
 
 # --------------------------------------------------------------------------
@@ -1099,6 +1126,179 @@ def shadow_v2_comparable(obj):
     return {key: value for key, value in obj.items() if key not in ("updatedAt", "carriedOver")}
 
 
+# --------------------------------------------------------------------------
+# CBOE 일일 거래량 Put/Call Ratio — 표시 전용 참고(위험지수·가중치 미반영)
+# --------------------------------------------------------------------------
+
+def cboe_pcr_zone(total):
+    """거래량 PCR TOTAL 을 5단계 구간에 맞춘다 (1 극단 공포 ~ 3 중립 ~ 5 극단 낙관)."""
+    for zone in CBOE_PCR_ZONES:
+        low, high = zone["min"], zone["max"]
+        if (low is None or total >= low) and (high is None or total < high):
+            return zone
+    return CBOE_PCR_ZONES[-1]
+
+
+def cboe_pcr_comparable(obj):
+    """updatedAt·carriedOver 를 뺀 비교용 사본(값이 같으면 파일을 다시 쓰지 않는다)."""
+    if not isinstance(obj, dict):
+        return obj
+    return {key: value for key, value in obj.items() if key not in ("updatedAt", "carriedOver")}
+
+
+def fetch_cboe_pcr_day(day):
+    """CBOE daily_options 한 날치. 200 이면 {date,total,index,equity}, 휴장일·미게시(403/404)면 None."""
+    url = CBOE_PCR_URL.format(date=day)
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=CBOE_PCR_TIMEOUT) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        if error.code in (403, 404):
+            return None
+        raise
+
+    payload = json.loads(raw.decode("utf-8"))
+    ratios = {}
+    for item in payload.get("ratios") or []:
+        name = str(item.get("name") or "").upper()
+        value = to_float(item.get("value"))
+        if name and value is not None:
+            ratios[name] = value
+
+    total = ratios.get("TOTAL PUT/CALL RATIO")
+    if total is None or total <= 0:
+        raise RuntimeError(f"CBOE daily_options {day}: TOTAL PUT/CALL RATIO 없음")
+    index = ratios.get("INDEX PUT/CALL RATIO")
+    equity = ratios.get("EQUITY PUT/CALL RATIO")
+    return {
+        "date": day,
+        "total": round(total, 2),
+        "index": round(index, 2) if index is not None else None,
+        "equity": round(equity, 2) if equity is not None else None,
+    }
+
+
+def load_cboe_pcr_seed(repo_root):
+    """콜드 스타트 씨앗: 2026년 247거래일 CBOE 거래량 PCR ([[date, total, index, equity], ...])."""
+    path = os.path.join(repo_root, CBOE_PCR_SEED_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            rows = json.load(handle)
+    except (OSError, ValueError) as error:
+        print(f"[WARN] CBOE PCR 씨앗을 읽지 못했습니다: {error}")
+        return {}
+
+    history = {}
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            day = str(row[0])
+            total = float(row[1])
+            index = float(row[2]) if row[2] is not None else None
+            equity = float(row[3]) if row[3] is not None else None
+        except (TypeError, ValueError, IndexError):
+            continue
+        if day and total > 0:
+            history[day] = {
+                "total": round(total, 2),
+                "index": round(index, 2) if index is not None else None,
+                "equity": round(equity, 2) if equity is not None else None,
+            }
+    return history
+
+
+def build_cboe_pcr(existing, repo_root, warnings):
+    """CBOE 일일 거래량 PCR 블록. 직전 수집일(없으면 씨앗 마지막 날) 다음 날부터 어제(ET)까지
+    평일만 확인해 200 인 날을 더한다. 실패하면 직전 블록을 그대로 돌려주고 warnings 에 남긴다.
+    아무 이력도 없으면 None.
+    """
+    previous = existing.get("cboePcr") if isinstance(existing, dict) else None
+    history = {}
+    if isinstance(previous, dict):
+        for item in previous.get("history") or []:
+            try:
+                day = str(item[0])
+                total = float(item[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if day and total > 0:
+                history[day] = {"total": round(total, 2), "index": None, "equity": None}
+        # history 에는 TOTAL 만 있어서, 직전 블록의 기준일 INDEX·EQUITY 는 따로 보존한다.
+        prev_date = previous.get("date")
+        if prev_date in history:
+            history[prev_date]["index"] = previous.get("index")
+            history[prev_date]["equity"] = previous.get("equity")
+    if len(history) < 30:
+        for day, row in load_cboe_pcr_seed(repo_root).items():
+            history.setdefault(day, dict(row))
+
+    if not history:
+        if isinstance(previous, dict) and previous.get("total") is not None:
+            return dict(previous, carriedOver=True)
+        warnings.append("CBOE PCR: 씨앗·기존 이력이 모두 없어 계산할 수 없음")
+        return None
+
+    latest_known = date.fromisoformat(max(history))
+    yesterday_et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")).date() - timedelta(days=1)
+    loop_end = min(yesterday_et, latest_known + timedelta(days=CBOE_PCR_LOOKBACK_DAYS))
+    day = latest_known + timedelta(days=1)
+    added = 0
+    failed = None
+    while day <= loop_end:
+        if day.weekday() < 5:   # CBOE 는 주말 파일이 없다 (평일 휴장일은 403 → skip)
+            try:
+                row = fetch_cboe_pcr_day(day.isoformat())
+            except Exception as error:  # noqa: BLE001 - 이 날은 건너뛰고 기존 블록 유지
+                failed = error
+                warnings.append(f"CBOE PCR {day.isoformat()} 수집 실패({error}); 기존 값 유지")
+                print(f"[WARN] CBOE PCR {day.isoformat()} 수집 실패: {error}")
+                break
+            if row:
+                history[row["date"]] = {
+                    "total": row["total"],
+                    "index": row["index"],
+                    "equity": row["equity"],
+                }
+                added += 1
+        day += timedelta(days=1)
+
+    if added == 0 and failed is not None and isinstance(previous, dict) and previous.get("total") is not None:
+        return dict(previous, carriedOver=True)
+
+    days = sorted(history)
+    latest_day = days[-1]
+    latest_row = history[latest_day]
+    total = float(latest_row["total"])
+    year_days = days[-CBOE_PCR_PCTILE_DAYS:]
+    year_values = [float(history[item]["total"]) for item in year_days]
+    pctile1y = percentile_rank(year_values, total)
+    zone = cboe_pcr_zone(total)
+    prev_day = days[-2] if len(days) > 1 else None
+    tail = days[-CBOE_PCR_HISTORY_KEEP:]
+
+    return {
+        "date": latest_day,
+        "total": round(total, 2),
+        "index": latest_row.get("index"),
+        "equity": latest_row.get("equity"),
+        "pctile1y": pctile1y,
+        "zone": zone["label"],
+        "zoneLevel": zone["level"],
+        "zoneKey": zone["key"],
+        "zoneRange": zone["range"],
+        "zoneScale": CBOE_PCR_ZONE_SCALE,
+        "prevDate": prev_day,
+        "prevTotal": round(float(history[prev_day]["total"]), 2) if prev_day else None,
+        "historyDays": len(days),
+        "historyFrom": days[0],
+        "yearHigh": round(max(year_values), 2),
+        "yearLow": round(min(year_values), 2),
+        "history": [[item, float(history[item]["total"])] for item in tail],
+        "source": "CBOE Daily Market Statistics (volume put/call ratio)",
+        "updatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+
+
 def build_shadow_v2(dfii_series, net_liq_changes):
     """Shadow v2 (선행 비중 게이지, 표시 전용) 객체. 입력이 모자라면 None.
 
@@ -1523,6 +1723,26 @@ def main():
         shadow_v2 = dict(previous_shadow_v2, carriedOver=True)
         print("[WARN] Shadow v2 계산 실패(FRED) → 기존 data.json 의 shadowV2 값 유지")
 
+    # 4-4) CBOE 일일 거래량 PCR — 표시 전용 참고(위험지수·가중치·알림 미반영)
+    # data 시리즈(payload_series)에 넣지 않고 최상위 cboePcr 필드로만 저장한다.
+    print("[CBOE_PCR] CBOE 일일 거래량 PCR 수집...")
+    previous_pcr = existing.get("cboePcr") if isinstance(existing, dict) else None
+    cboe_pcr = build_cboe_pcr(existing, repo_root, warnings)
+    if cboe_pcr is not None:
+        # 값이 그대로면 updatedAt 도 그대로 둬서 무의미한 변경 판정을 막는다.
+        if isinstance(previous_pcr, dict) and cboe_pcr_comparable(previous_pcr) == cboe_pcr_comparable(cboe_pcr):
+            cboe_pcr["updatedAt"] = previous_pcr.get("updatedAt") or cboe_pcr["updatedAt"]
+        print(
+            f"[CBOE_PCR] {cboe_pcr['date']} TOTAL {cboe_pcr['total']} "
+            f"(INDEX {cboe_pcr['index']} · EQUITY {cboe_pcr['equity']}) · "
+            f"{cboe_pcr['zone']} {cboe_pcr['zoneLevel']}/5 · 1년 백분위 {cboe_pcr['pctile1y']}% · "
+            f"전일 {cboe_pcr['prevDate']} {cboe_pcr['prevTotal']} · "
+            f"{cboe_pcr['historyDays']}거래일 ({cboe_pcr['historyFrom']}~)" +
+            (" [이전 값 유지]" if cboe_pcr.get("carriedOver") else "")
+        )
+    else:
+        print("[WARN] CBOE PCR 이력이 없어 cboePcr 블록을 넣지 않습니다.")
+
     # 5) 값 변화 검사 — 실제 지표가 바뀌지 않았으면 쓰지 않는다
     changed = existing is None or existing.get("schema") != SCHEMA
     if not changed:
@@ -1541,6 +1761,8 @@ def main():
         if not changed and (existing.get("dvol") or None) != (dvol or None):
             changed = True
         if not changed and (existing.get("shadowV2") or None) != (shadow_v2 or None):
+            changed = True
+        if not changed and (existing.get("cboePcr") or None) != (cboe_pcr or None):
             changed = True
 
     # 6) 신선도 검증 — 실패시키지 않고 경고만 남긴다
@@ -1614,6 +1836,9 @@ def main():
 
     if shadow_v2:
         payload["shadowV2"] = shadow_v2
+
+    if cboe_pcr:
+        payload["cboePcr"] = cboe_pcr
 
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
