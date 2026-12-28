@@ -2495,6 +2495,43 @@ function shadowV2AllocOf(level) {
         SHADOW_V2_ALLOC_FALLBACK[SHADOW_V2_ALLOC_FALLBACK.length - 1];
 }
 
+// 유동성 참고 1줄 — data.json shadowV2.liquidityNote 우선(매 수집마다 FRED로 갱신).
+// 없을 때만 2026-12-28 백테스트 기준값(work/shadow-v2-liquidity-backtest/out/badge.json)으로 폴백.
+// 표시 전용 — Shadow v2 점수·등급·알림·21지표 위험지수 어디에도 반영하지 않는다.
+const LIQUIDITY_NOTE_FALLBACK = {
+    sofrIorBMa5Bp: 3.6, sofrDate: "2026-12-24",
+    netLiq4wB: 65.6, netLiqDate: "2026-12-16",
+    m2YoyPct: 6.16, m2Date: "2026-11-01",
+    asOf: "2026-12-28"
+};
+
+function liquidityNoteHTML(sv) {
+    const raw = sv && sv.liquidityNote && typeof sv.liquidityNote === "object" ? sv.liquidityNote : null;
+    const ln = raw || LIQUIDITY_NOTE_FALLBACK;
+    const toNum = v => (v === null || v === undefined || v === "" ? NaN : Number(v));
+    const sofr = toNum(ln.sofrIorBMa5Bp);
+    const nl4 = toNum(ln.netLiq4wB);
+    const m2 = toNum(ln.m2YoyPct);
+    if (!Number.isFinite(sofr) && !Number.isFinite(nl4) && !Number.isFinite(m2)) return "";
+
+    const signed = (v, digits, unit) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(digits)}${unit}`;
+    const sofrText = Number.isFinite(sofr)
+        ? `SOFR−IORB MA5 ${signed(sofr, 1, "bp")}${sofr < 0 ? "(완화)" : sofr < 10 ? "(보통)" : "(긴축)"}`
+        : "SOFR−IORB MA5 —";
+    const nlText = Number.isFinite(nl4)
+        ? `NET_LIQ 4주 ${nl4 > 0 ? "+" : nl4 < 0 ? "−" : ""}$${Math.abs(nl4).toFixed(0)}B(${nl4 > 0 ? "유입" : nl4 < 0 ? "유출" : "변동 없음"})`
+        : "NET_LIQ 4주 —";
+    const m2Text = Number.isFinite(m2) ? `M2 YoY ${signed(m2, 1, "%")}` : "M2 YoY —";
+
+    const md = d => (d ? String(d).slice(5, 10) : "—");
+    const m2md = d => (d ? String(d).slice(5, 7).replace(/^0/, "") + "월" : "—");
+    const stamp = raw
+        ? `기준 ${md(ln.sofrDate)}·${md(ln.netLiqDate)}·${m2md(ln.m2Date)} · FRED`
+        : "2026-12-28 백테스트 기준(폴백) · FRED";
+    const tip = `SOFR−IORB MA5 ${ln.sofrDate || "—"} · NET_LIQ 4주 변화 ${ln.netLiqDate || "—"} · M2 YoY ${ln.m2Date || "—"} — 표시 전용(점수·등급·알림 미반영)`;
+    return `\n            <p class="sv2-note" title="${tip}">유동성 참고(점수 미반영): ${sofrText} · ${nlText} · ${m2Text} · ${stamp}</p>`;
+}
+
 function shadowV2CardHTML() {
     const title = `🔭 선행 비중 게이지 (Shadow v2) <span class="sv2-ref">참고 · 점수 미반영</span>`;
     const sv = marketData ? marketData.shadowV2 : null;
@@ -2582,7 +2619,7 @@ function shadowV2CardHTML() {
                 </div>
             </div>
             <p class="sv2-alloc-note">${guide.note || "예시 참고 가이드(점수 미반영·절대 공식 아님)"}</p>
-            <p class="sv2-note">20년 검증 통과 2지표 조합 · p80↑ 경보 시 63일 내 −5% 확률 ${Number.isFinite(alertProb) ? alertProb.toFixed(1) : "55.4"}% vs 평상시 ${Number.isFinite(baseProb) ? baseProb.toFixed(1) : "24.0"}% (예시 가이드 · 본 점수 미반영)${sv.carriedOver ? " · 이전 값 유지" : ""} · 기준일 ${sv.asOf || "—"} · 데이터 FRED</p>
+            <p class="sv2-note">20년 검증 통과 2지표 조합 · p80↑ 경보 시 63일 내 −5% 확률 ${Number.isFinite(alertProb) ? alertProb.toFixed(1) : "55.4"}% vs 평상시 ${Number.isFinite(baseProb) ? baseProb.toFixed(1) : "24.0"}% (예시 가이드 · 본 점수 미반영)${sv.carriedOver ? " · 이전 값 유지" : ""} · 기준일 ${sv.asOf || "—"} · 데이터 FRED</p>${liquidityNoteHTML(sv)}
         </section>
     `;
 }

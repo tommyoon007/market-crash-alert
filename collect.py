@@ -213,6 +213,14 @@ SHADOW_V2_BACKTEST = {
     "falsePositivePct": 14.5,
 }
 
+# Shadow v2 카드 하단 '유동성 참고' 1줄 — 표시 전용(점수·등급·알림 미반영).
+# 2014~2026 백테스트(work/shadow-v2-liquidity-backtest/REPORT.md)에서 유동성 4종이
+# Shadow v2 적중률을 유의하게 올리지 못해(p≥0.13) 점수 가중치는 0% 그대로 두고 표시만 한다.
+LIQUIDITY_NOTE_M2_SERIES = "M2SL"       # FRED M2 통화량(월간) → 전년 동월 대비 YoY(%)
+LIQUIDITY_NOTE_NET_LIQ_STEP = 4         # 순유동성 4주(관측치 4개) 변화 ($B)
+LIQUIDITY_NOTE_NET_LIQ_MIN_SPAN = 21    # 4관측치 간격 허용 범위(일)
+LIQUIDITY_NOTE_NET_LIQ_MAX_SPAN = 42
+
 # CBOE 일일 시장 통계(거래량 기준 Put/Call Ratio) — 무료·키 불필요, 표시 전용 참고(점수 미반영).
 #   URL: https://cdn.cboe.com/data/us/options/market_statistics/daily/{YYYY-MM-DD}_daily_options
 #   거래일 200(JSON, 4~8KB) · 주말·휴장일·미게시 403(AccessDenied). 미국장 마감 뒤 다음 날
@@ -1126,6 +1134,76 @@ def shadow_v2_comparable(obj):
     return {key: value for key, value in obj.items() if key not in ("updatedAt", "carriedOver")}
 
 
+def derived_m2_yoy(series):
+    """월간 M2SL → 최신월 전년 동월 대비 YoY(%). 실패하면 None."""
+    if not series:
+        return None
+    months = {}
+    for day, value in series.items():
+        try:
+            parsed = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            continue
+        months[(parsed.year, parsed.month)] = (day, value)
+    if not months:
+        return None
+    year, month = max(months)
+    base = months.get((year - 1, month))
+    latest_day, latest_value = months[(year, month)]
+    if not base or not base[1]:
+        return None
+    return {"m2Date": latest_day, "m2YoyPct": round((latest_value / base[1] - 1.0) * 100.0, 2)}
+
+
+def build_liquidity_note(sofr_ma5, net_liq_levels, m2_series, previous=None):
+    """Shadow v2 카드 하단 '유동성 참고' 1줄 — 표시 전용(점수·등급·알림 미반영).
+
+    SOFR−IORB MA5(bp) · NET_LIQ 4주 변화($B) · M2 YoY(%) 세 값만 담는다.
+    score·zone·allocationGuide 를 다 만든 뒤 따로 붙이는 필드라 점수 계산에는 쓰이지 않는다.
+    이번 실행에서 못 만든 값은 직전 liquidityNote 값을 그대로 이어 쓴다.
+    """
+    previous = previous if isinstance(previous, dict) else {}
+    note = {}
+    if sofr_ma5:
+        day = max(sofr_ma5)
+        note["sofrDate"] = day
+        note["sofrIorBMa5Bp"] = round(sofr_ma5[day], 1)
+    elif previous.get("sofrIorBMa5Bp") is not None:
+        note["sofrDate"] = previous.get("sofrDate")
+        note["sofrIorBMa5Bp"] = previous.get("sofrIorBMa5Bp")
+        note["sofrCarriedOver"] = True
+
+    if net_liq_levels:
+        days = sorted(net_liq_levels)
+        if len(days) > LIQUIDITY_NOTE_NET_LIQ_STEP:
+            last_day = days[-1]
+            base_day = days[-1 - LIQUIDITY_NOTE_NET_LIQ_STEP]
+            span = (date.fromisoformat(last_day) - date.fromisoformat(base_day)).days
+            if LIQUIDITY_NOTE_NET_LIQ_MIN_SPAN <= span <= LIQUIDITY_NOTE_NET_LIQ_MAX_SPAN:
+                note["netLiqDate"] = last_day
+                note["netLiq4wB"] = round(net_liq_levels[last_day] - net_liq_levels[base_day], 1)
+    if "netLiq4wB" not in note and previous.get("netLiq4wB") is not None:
+        note["netLiqDate"] = previous.get("netLiqDate")
+        note["netLiq4wB"] = previous.get("netLiq4wB")
+        note["netLiqCarriedOver"] = True
+
+    m2 = derived_m2_yoy(m2_series) if m2_series else None
+    if m2:
+        note.update(m2)
+    elif previous.get("m2YoyPct") is not None:
+        note["m2Date"] = previous.get("m2Date")
+        note["m2YoyPct"] = previous.get("m2YoyPct")
+        note["m2CarriedOver"] = True
+
+    if not any(key in note for key in ("sofrIorBMa5Bp", "netLiq4wB", "m2YoyPct")):
+        return None
+    dates = [note.get("sofrDate"), note.get("netLiqDate"), note.get("m2Date")]
+    note["asOf"] = max(d for d in dates if d)
+    note["source"] = "FRED (SOFR−IORB 5관측치 평균 · WALCL−WTREGEN−RRPONTSYD 4주 변화 · M2SL 전년 동월 대비)"
+    note["note"] = "표시 전용 유동성 참고 — Shadow v2 점수·등급·알림에 반영하지 않음"
+    return note
+
+
 # --------------------------------------------------------------------------
 # CBOE 일일 거래량 Put/Call Ratio — 표시 전용 참고(위험지수·가중치 미반영)
 # --------------------------------------------------------------------------
@@ -1439,6 +1517,19 @@ def main():
             warnings.append(f"{fred_id} 수집 실패({error})")
             print(f"[WARN] {fred_id} 수집 실패: {error}")
 
+    # 1-4) M2 통화량(월간, FRED M2SL) — Shadow v2 카드 하단 '유동성 참고' 1줄 표시 전용(점수 미반영).
+    m2_series = {}
+    time.sleep(0.4)
+    try:
+        m2_series, _ = fetch_fred(LIQUIDITY_NOTE_M2_SERIES, api_key)
+        if not m2_series:
+            raise RuntimeError(f"{LIQUIDITY_NOTE_M2_SERIES}: 관측치 없음")
+        print(f"[FRED] {LIQUIDITY_NOTE_M2_SERIES}: {len(m2_series)}건, 최신 {max(m2_series)}")
+    except Exception as error:  # noqa: BLE001
+        m2_series = {}
+        warnings.append(f"M2SL 수집 실패({error})")
+        print(f"[WARN] M2SL 수집 실패 → 유동성 참고는 직전 값 유지: {error}")
+
     # 2) VIX / VIX3M: FRED 이력 + CBOE 종가 + Yahoo 최신 종가
     for name, fred_id in (("VIX", "VIXCLS"),):
         base = dict(collected.get(fred_id, {}))
@@ -1708,6 +1799,16 @@ def main():
     shadow_v2 = None
     if "DFII10" in fresh_fred and len(net_liq_inputs) == len(NET_LIQ_SERIES) and net_liq_changes:
         shadow_v2 = build_shadow_v2(collected.get("DFII10"), net_liq_changes)
+        if shadow_v2 is not None:
+            # 표시 전용 1줄 — score·zone·allocationGuide 를 만든 뒤에 따로 붙인다(점수 계산에 관여하지 않음).
+            liquidity_note = build_liquidity_note(
+                collected.get("SOFR_IORB_MA5"),
+                net_liq_levels,
+                m2_series,
+                (previous_shadow_v2 or {}).get("liquidityNote") if isinstance(previous_shadow_v2, dict) else None,
+            )
+            if liquidity_note:
+                shadow_v2["liquidityNote"] = liquidity_note
     if shadow_v2 is not None:
         # 값이 그대로면 updatedAt 도 그대로 둬서 무의미한 변경 판정을 막는다.
         if isinstance(previous_shadow_v2, dict) and shadow_v2_comparable(previous_shadow_v2) == shadow_v2_comparable(shadow_v2):
@@ -1719,6 +1820,8 @@ def main():
             f"순유동성 13주 {shadow_v2['netLiqChg13Pct']}% 백분위 {shadow_v2['liqPct']}% · "
             f"주식 {shadow_v2['allocationGuide']['stock']} · 채권 {shadow_v2['allocationGuide']['bond']} · 현금 {shadow_v2['allocationGuide']['cash']}"
         )
+        if shadow_v2.get("liquidityNote"):
+            print(f"[SHADOW_V2] 유동성 참고(점수 미반영): {shadow_v2['liquidityNote']}")
     elif isinstance(previous_shadow_v2, dict) and previous_shadow_v2.get("score") is not None:
         shadow_v2 = dict(previous_shadow_v2, carriedOver=True)
         print("[WARN] Shadow v2 계산 실패(FRED) → 기존 data.json 의 shadowV2 값 유지")
