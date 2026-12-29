@@ -1226,7 +1226,7 @@ function recessionBands(datesMs, xAt, minWidth, bounds) {
 
 function recessionBandRectsHTML(bands, top, height, opacity) {
     return bands.map(band =>
-        `<rect class="recession-band" x="${band.x1.toFixed(1)}" y="${top}" width="${(band.x2 - band.x1).toFixed(1)}" height="${height}" fill="#94a3b8" fill-opacity="${opacity}" pointer-events="none" data-rec="${band.start}~${band.end}"/>`
+        `<rect class="recession-band" x="${band.x1.toFixed(1)}" y="${top}" width="${(band.x2 - band.x1).toFixed(1)}" height="${height}" fill="#b4c2d6" fill-opacity="${opacity}" pointer-events="none" data-rec="${band.start}~${band.end}"/>`
     ).join("");
 }
 
@@ -1375,7 +1375,7 @@ function createChart(
             ),
             paddingTop,
             chartHeight,
-            0.17
+            0.32
         );
 
 
@@ -1419,7 +1419,7 @@ function createChart(
                         points="${points}"
                         fill="none"
                         stroke="#45a9ff"
-                        stroke-width="2.5"
+                        stroke-width="1.25"
                         vector-effect="non-scaling-stroke"
                         stroke-linejoin="round"
                         stroke-linecap="round"
@@ -2539,8 +2539,8 @@ function renderRiskHistoryHTML(score) {
         const coords = vals.map((v,i) => `${8 + i * (284 / Math.max(1, vals.length-1))},${48 - ((v-min)/range)*38}`).join(" ");
         const datesMs = points.map(p => Date.parse(`${p.date}T00:00:00Z`));
         const xAt = i => 8 + i * (284 / Math.max(1, vals.length-1));
-        const recessionRects = recessionBandRectsHTML(recessionBands(datesMs, xAt, 2, [8, 292]), 10, 38, 0.17);
-        sparkline = `<svg class="risk-history-chart" viewBox="0 0 300 56" role="img" aria-label="최근 위험지수 기록 그래프">${recessionRects}<polyline points="${coords}" fill="none" stroke="#f0c75e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" y1="49" x2="292" y2="49" stroke="#31435e" stroke-width="1"/></svg>`;
+        const recessionRects = recessionBandRectsHTML(recessionBands(datesMs, xAt, 2, [8, 292]), 10, 38, 0.32);
+        sparkline = `<svg class="risk-history-chart" viewBox="0 0 300 56" role="img" aria-label="최근 위험지수 기록 그래프">${recessionRects}<polyline points="${coords}" fill="none" stroke="#f0c75e" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" y1="49" x2="292" y2="49" stroke="#31435e" stroke-width="1"/></svg>`;
     }
     return `
         <section class="risk-history-card">
