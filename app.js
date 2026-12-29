@@ -479,6 +479,7 @@ const PERIODS = [
     { key: "1Y", label: "1년", days: 365 },
     { key: "3Y", label: "3년", days: 1095 },
     { key: "5Y", label: "5년", days: 1825 },
+    { key: "10Y", label: "10년", days: 3650 },
     { key: "ALL", label: "전체", days: Infinity }
 ];
 
@@ -2471,7 +2472,7 @@ function computeAsOfOffsets(gridDates, observations) {
 }
 
 
-// 과거 5년의 위험지수를 매일 같은 규칙으로 다시 계산한다.
+// 과거 10년의 위험지수를 매일 같은 규칙으로 다시 계산한다.
 // 기기 저장소에 의존하지 않으므로 설치 직후에도 7일·30일 변화가 나온다.
 function computeRiskHistory() {
     if (riskHistoryCache) return riskHistoryCache;
@@ -2551,7 +2552,7 @@ function renderRiskHistoryHTML(score) {
                 <div><span>최근 7일 변화</span><strong>${formatRiskDelta(c7)}</strong></div>
                 <div><span>최근 30일 변화</span><strong>${formatRiskDelta(c30)}</strong></div>
             </div>
-            <p class="risk-history-note">이 기록은 data.json의 5년 이력에 지금과 같은 계산 규칙을 적용해 매번 다시 계산합니다. 기기와 관계없이 같은 값이 보이며, 변화는 폭락 확률이나 매매 신호가 아닙니다.</p>
+            <p class="risk-history-note">이 기록은 data.json의 10년 이력에 지금과 같은 계산 규칙을 적용해 매번 다시 계산합니다. 기기와 관계없이 같은 값이 보이며, 변화는 폭락 확률이나 매매 신호가 아닙니다.</p>
         </section>
     `;
 }

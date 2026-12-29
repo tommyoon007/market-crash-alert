@@ -572,17 +572,11 @@ p {
 .period-buttons {
     display: flex;
 
+    flex-wrap: wrap;
+
     gap: 4px;
 
     margin-top: 0;
-
-    overflow-x: auto;
-
-    scrollbar-width: none;
-}
-
-.period-buttons::-webkit-scrollbar {
-    display: none;
 }
 
 .period-button {
@@ -1057,7 +1051,7 @@ p {
     }
 
     .period-button {
-        min-width: 43px;
+        min-width: 40px;
 
         padding: 5px 2px;
 
@@ -1619,3 +1613,7 @@ p {
 .pcr-scale span { flex: 1 1 0; min-width: 0; color: #8fa3c0; font-size: 8px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pcr-note { margin: 9px 0 0; color: #91a4be; font-size: 10px; line-height: 1.55; }
 @media (max-width: 420px) { .pcr-card { padding: 11px; } .pcr-value { font-size: 28px; } .pcr-scale span { font-size: 7px; } }
+
+
+/* 기간 버튼 8개(10년 포함) — 아주 좁은 폰에서는 4개씩 두 줄로 줄바꿈 */
+@media (max-width: 374px) { .period-button { flex: 1 1 calc(25% - 3px); min-width: 0; } }

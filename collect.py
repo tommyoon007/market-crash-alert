@@ -35,7 +35,7 @@
 설계 원칙
   - 지표 값이 실제로 바뀌지 않으면 data.json을 쓰지 않는다 (updated_at만 바뀌는 커밋 방지).
   - 한 소스가 실패하면 그 시리즈만 기존 data.json 값을 유지한다.
-  - 백분위 보정값(calibration)은 긴 이력으로 먼저 계산하고, 저장 이력은 5년으로 자른다.
+  - 백분위 보정값(calibration)은 긴 이력으로 먼저 계산하고, 저장 이력은 10년으로 자른다.
 
 진단용 환경 변수 (기본값은 배포 동작을 바꾸지 않는다)
   - FRED_HISTORY_START=YYYY-MM-DD: 모든 FRED 시리즈를 그 날짜부터 받는다.
@@ -61,7 +61,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SCHEMA = 2
-HISTORY_KEEP_YEARS = 5
+HISTORY_KEEP_YEARS = 10
 CALIBRATION_YEARS = 20
 TIMEOUT = 60
 RETRIES = 3
@@ -1764,7 +1764,7 @@ def main():
     sofr = liquidity.get("SOFR", {})
     policy_rate = dict(liquidity.get("IOER", {}))
     policy_rate.update(liquidity.get("IORB", {}))
-    # IORB가 없으면 스프레드가 2021-07에서 끊겨 5년 구간이 비므로, 새로 계산하지 않고
+    # IORB가 없으면 스프레드가 2021-07에서 끊겨 이력이 짧아지므로, 새로 계산하지 않고
     # 아래 3)에서 기존 data.json 값을 그대로 유지한다(지표가 사라지지 않게).
     if sofr and policy_rate and liquidity.get("IORB"):
         spread = derived_spread_bp(sofr, policy_rate)
@@ -1851,7 +1851,7 @@ def main():
         calibration = build_calibration(series, series_id)
         trimmed = trim(series, cutoff)
         if not trimmed:
-            warnings.append(f"{series_id}: 5년 구간에 값 없음")
+            warnings.append(f"{series_id}: {history_years}년 구간에 값 없음")
             continue
         observations = [[day, round(value, 4)] for day, value in sorted(trimmed.items(), reverse=True)]
         payload_series[series_id] = {
@@ -1886,7 +1886,7 @@ def main():
     # 4-3) Shadow v2 (선행 비중 게이지) — 표시 전용 참고(위험지수·가중치·알림 미반영)
     # data 시리즈(payload_series)에 넣지 않고 최상위 shadowV2 필드로만 저장한다.
     # DFII10·순유동성 원자료를 이번 실행에서 FRED로 새로 받았을 때만 다시 계산한다
-    # (기존 data.json 폴백은 5년으로 잘린 값이라 2014년~ 백분위 분포로 쓸 수 없다).
+    # (기존 data.json 폴백은 10년으로 잘린 값이라 2014년~ 백분위 분포로 쓸 수 없다).
     print("[SHADOW_V2] 선행 비중 게이지(Shadow v2) 계산...")
     previous_shadow_v2 = existing.get("shadowV2") if isinstance(existing, dict) else None
     shadow_v2 = None
