@@ -1111,6 +1111,126 @@ function downsample(
 
 
 /* =========================
+   미국 경기침체 (NBER · USREC) 음영 — 표시 전용 · 점수 미반영
+========================= */
+
+// data.json 의 recessions(FRED USREC 월간 0/1 → 연속 1 구간 [YYYY-MM, YYYY-MM]) 우선.
+// 데이터에 없을 때만 2026-12-30 기준 NBER 공식 구간을 그대로 쓴다.
+const RECESSION_FALLBACK = [
+    ["1854-12", "1854-12"], ["1857-07", "1858-12"], ["1860-11", "1861-06"],
+    ["1865-05", "1867-12"], ["1869-07", "1870-12"], ["1873-11", "1879-03"],
+    ["1882-04", "1885-05"], ["1887-04", "1888-04"], ["1890-08", "1891-05"],
+    ["1893-02", "1894-06"], ["1896-01", "1897-06"], ["1899-07", "1900-12"],
+    ["1902-10", "1904-08"], ["1907-06", "1908-06"], ["1910-02", "1912-01"],
+    ["1913-02", "1914-12"], ["1918-09", "1919-03"], ["1920-02", "1921-07"],
+    ["1923-06", "1924-07"], ["1926-11", "1927-11"], ["1929-09", "1933-03"],
+    ["1937-06", "1938-06"], ["1945-03", "1945-10"], ["1948-12", "1949-10"],
+    ["1953-08", "1954-05"], ["1957-09", "1958-04"], ["1960-05", "1961-02"],
+    ["1970-01", "1970-11"], ["1973-12", "1975-03"], ["1980-02", "1980-07"],
+    ["1981-08", "1982-11"], ["1990-08", "1991-03"], ["2001-04", "2001-11"],
+    ["2008-01", "2009-06"], ["2020-03", "2020-04"]
+];
+
+function getRecessions() {
+    const list = marketData && Array.isArray(marketData.recessions) ? marketData.recessions : null;
+    return list && list.length ? list : RECESSION_FALLBACK;
+}
+
+function isRecessionDate(dateString) {
+    const ym = String(dateString || "").slice(0, 7);
+    if (!ym) return false;
+    const list = getRecessions();
+    for (let index = 0; index < list.length; index++) {
+        const band = list[index];
+        if (Array.isArray(band) && ym >= band[0] && ym <= band[1]) return true;
+    }
+    return false;
+}
+
+function recessionMonthStartMs(ym) {
+    const parts = String(ym || "").split("-");
+    if (parts.length < 2) return NaN;
+    return Date.UTC(Number(parts[0]), Number(parts[1]) - 1, 1);
+}
+
+function recessionMonthNextMs(ym) {
+    const parts = String(ym || "").split("-");
+    if (parts.length < 2) return NaN;
+    return Date.UTC(Number(parts[0]), Number(parts[1]), 1);
+}
+
+// 오름차순 날짜(ms) 배열에서 targetMs 의 위치를 관측치 인덱스(소수)로 환산한다.
+function dateFractionIndex(datesMs, targetMs) {
+    const count = datesMs.length;
+    if (!count) return null;
+    if (targetMs <= datesMs[0]) return 0;
+    if (targetMs >= datesMs[count - 1]) return count - 1;
+
+    let low = 0;
+    let high = count - 1;
+    while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        if (datesMs[mid] <= targetMs) low = mid;
+        else high = mid;
+    }
+    const span = datesMs[high] - datesMs[low] || 1;
+    return low + (targetMs - datesMs[low]) / span;
+}
+
+// 관측치 날짜 범위와 겹치는 경기침체 구간만 [x1, x2] 좌표 띠로 만든다.
+// xAt(소수 인덱스) → 좌표, 최소 폭보다 좁으면 가운데를 유지하고 minWidth 로 넓힌다.
+function recessionBands(datesMs, xAt, minWidth, bounds) {
+    const out = [];
+    const count = datesMs.length;
+    if (count < 2) return out;
+
+    const firstMs = datesMs[0];
+    const lastMs = datesMs[count - 1];
+    const list = getRecessions();
+
+    for (let index = 0; index < list.length; index++) {
+        const band = list[index];
+        if (!Array.isArray(band) || band.length < 2) continue;
+        const startMs = recessionMonthStartMs(band[0]);
+        const endMs = recessionMonthNextMs(band[1]);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+        if (endMs <= firstMs || startMs >= lastMs) continue;
+
+        const fromFrac = dateFractionIndex(datesMs, Math.max(startMs, firstMs));
+        const toFrac = dateFractionIndex(datesMs, Math.min(endMs, lastMs));
+        if (fromFrac === null || toFrac === null) continue;
+
+        let x1 = xAt(fromFrac);
+        let x2 = xAt(toFrac);
+        if (x2 < x1) {
+            const swap = x1;
+            x1 = x2;
+            x2 = swap;
+        }
+        if (x2 - x1 < minWidth) {
+            const center = (x1 + x2) / 2;
+            x1 = center - minWidth / 2;
+            x2 = center + minWidth / 2;
+        }
+        if (bounds) {
+            if (x1 < bounds[0]) x1 = bounds[0];
+            if (x2 > bounds[1]) x2 = bounds[1];
+        }
+        if (x2 <= x1) continue;
+        out.push({ x1, x2, start: band[0], end: band[1] });
+    }
+
+    return out;
+}
+
+function recessionBandRectsHTML(bands, top, height, opacity) {
+    return bands.map(band =>
+        `<rect class="recession-band" x="${band.x1.toFixed(1)}" y="${top}" width="${(band.x2 - band.x1).toFixed(1)}" height="${height}" fill="#94a3b8" fill-opacity="${opacity}" pointer-events="none" data-rec="${band.start}~${band.end}"/>`
+    ).join("");
+}
+
+
+/* =========================
    그래프
 ========================= */
 
@@ -1223,6 +1343,41 @@ function createChart(
         );
 
 
+    // 경기침체 음영 (배경 레이어 — 선·축선보다 먼저 그려 데이터 아래에 깔린다)
+    const datesMs =
+        data.map(
+            item =>
+                Date.parse(
+                    `${item.date}T00:00:00Z`
+                )
+        );
+
+    function xFraction(fraction) {
+        if (data.length === 1) {
+            return width / 2;
+        }
+        return (
+            paddingLeft +
+            fraction *
+            chartWidth /
+            (data.length - 1)
+        );
+    }
+
+    const recessionBandsHTML =
+        recessionBandRectsHTML(
+            recessionBands(
+                datesMs,
+                xFraction,
+                2,
+                [paddingLeft, width - paddingRight]
+            ),
+            paddingTop,
+            chartHeight,
+            0.17
+        );
+
+
     return `
         <div
             class="chart-wrapper"
@@ -1238,6 +1393,8 @@ function createChart(
             >
 
                 <g class="chart-content">
+
+                    ${recessionBandsHTML}
 
                     <line
                         x1="${paddingLeft}"
@@ -1624,6 +1781,11 @@ function setupChartTouchEvents(
                 item.date
             );
 
+        const inRecession =
+            isRecessionDate(
+                item.date
+            );
+
         const valueString =
             formatValue(
                 item.value,
@@ -1632,14 +1794,16 @@ function setupChartTouchEvents(
 
 
         dateText.textContent =
-            dateString;
+            inRecession
+                ? `${dateString} (경기침체)`
+                : dateString;
 
         valueText.textContent =
             valueString;
 
         dateText.setAttribute(
             "textLength",
-            "135"
+            inRecession ? "190" : "135"
         );
 
         dateText.setAttribute(
@@ -1700,7 +1864,7 @@ function setupChartTouchEvents(
         );
 
 
-        const labelWidth = 190;
+        const labelWidth = inRecession ? 220 : 190;
         const labelHeight = 40;
 
         labelBg.setAttribute(
@@ -2270,6 +2434,10 @@ function createCard(
                     )}
                 </div>
 
+                <div class="chart-legend">
+                    회색 음영: 미국 경기침체(NBER·USREC)
+                </div>
+
             </div>
 
         </article>
@@ -2368,13 +2536,17 @@ function renderRiskHistoryHTML(score) {
         const min = Math.min(...vals), max = Math.max(...vals);
         const range = Math.max(1, max - min);
         const coords = vals.map((v,i) => `${8 + i * (284 / Math.max(1, vals.length-1))},${48 - ((v-min)/range)*38}`).join(" ");
-        sparkline = `<svg class="risk-history-chart" viewBox="0 0 300 56" role="img" aria-label="최근 위험지수 기록 그래프"><polyline points="${coords}" fill="none" stroke="#f0c75e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" y1="49" x2="292" y2="49" stroke="#31435e" stroke-width="1"/></svg>`;
+        const datesMs = points.map(p => Date.parse(`${p.date}T00:00:00Z`));
+        const xAt = i => 8 + i * (284 / Math.max(1, vals.length-1));
+        const recessionRects = recessionBandRectsHTML(recessionBands(datesMs, xAt, 2, [8, 292]), 10, 38, 0.17);
+        sparkline = `<svg class="risk-history-chart" viewBox="0 0 300 56" role="img" aria-label="최근 위험지수 기록 그래프">${recessionRects}<polyline points="${coords}" fill="none" stroke="#f0c75e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" y1="49" x2="292" y2="49" stroke="#31435e" stroke-width="1"/></svg>`;
     }
     return `
         <section class="risk-history-card">
             <div class="risk-history-title">전체 위험지수 추적</div>
             <div class="risk-history-scoreline"><strong>${score === null ? "—" : score}</strong><span>/100</span><small>${last ? `기준일 ${formatDate(last.date)}` : "기록 대기"}</small></div>
             ${sparkline || `<p class="risk-history-note">위험지수 추세를 계산할 이력이 부족합니다.</p>`}
+            ${sparkline ? `<div class="chart-legend">회색 음영: 미국 경기침체(NBER·USREC)</div>` : ""}
             <div class="risk-history-grid">
                 <div><span>최근 7일 변화</span><strong>${formatRiskDelta(c7)}</strong></div>
                 <div><span>최근 30일 변화</span><strong>${formatRiskDelta(c30)}</strong></div>
@@ -3115,6 +3287,10 @@ function renderTrendPanel() {
                                 ${chart}
                             </div>
 
+                        </div>
+
+                        <div class="chart-legend">
+                            회색 음영: 미국 경기침체(NBER·USREC)
                         </div>
 
                     </div>

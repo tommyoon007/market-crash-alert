@@ -10,6 +10,7 @@
   - Yahoo Finance chart (^VVIX) — VIX 변동성 지수(변동성의 변동성) 일간 종가
   - FRED 연준 순유동성 3종 (WALCL, WTREGEN, RRPONTSYD) — 13주 변화율 재료
   - FRED 투자등급 OAS(BAMLC0A0CM), 10년 실질금리(DFII10)
+  - FRED USREC — NBER 공식 미국 경기침체 구간(최상위 recessions, 그래프 회색 음영 표시 전용·점수 미반영)
   - Yahoo Finance chart (^GSPC, KRE) — S&P 500 200일선 이격률, 지역은행 20일 변화율 재료
   - Yahoo Finance chart (HYG) — 하이일드 채권 ETF 20관측치 변화율(신용 시차 보완)
   - 파생: HY OAS 20관측치 변화, CCC-HY 격차, VIX 기간구조(VIX3M/VIX),
@@ -242,6 +243,49 @@ CBOE_PCR_ZONES = [
     {"level": 5, "key": "extremeGreed", "label": "극단 낙관", "min": None, "max": 0.73, "range": "<0.73"},
 ]
 CBOE_PCR_ZONE_SCALE = "극단 공포 ≥1.03 / 공포 0.94~1.03 / 중립 0.82~0.94 / 낙관 0.73~0.82 / 극단 낙관 <0.73"
+
+# NBER 공식 미국 경기침체 구간 (FRED USREC 월간 0/1 → 연속 1 구간 [시작 YYYY-MM, 끝 YYYY-MM]).
+# 그래프 배경 회색 음영·툴팁 표시 전용 — 점수식·가중치·등급·알림에 일절 반영하지 않는다.
+# USREC 조회가 실패하면 data.json 의 직전 recessions, 그것도 없으면 아래 2026-12-30 기준
+# 공식 구간(liquidity-radar/data/liquidity.json 과 동일)을 그대로 쓴다.
+USREC_SERIES = "USREC"
+USREC_FALLBACK = [
+    ["1854-12", "1854-12"],
+    ["1857-07", "1858-12"],
+    ["1860-11", "1861-06"],
+    ["1865-05", "1867-12"],
+    ["1869-07", "1870-12"],
+    ["1873-11", "1879-03"],
+    ["1882-04", "1885-05"],
+    ["1887-04", "1888-04"],
+    ["1890-08", "1891-05"],
+    ["1893-02", "1894-06"],
+    ["1896-01", "1897-06"],
+    ["1899-07", "1900-12"],
+    ["1902-10", "1904-08"],
+    ["1907-06", "1908-06"],
+    ["1910-02", "1912-01"],
+    ["1913-02", "1914-12"],
+    ["1918-09", "1919-03"],
+    ["1920-02", "1921-07"],
+    ["1923-06", "1924-07"],
+    ["1926-11", "1927-11"],
+    ["1929-09", "1933-03"],
+    ["1937-06", "1938-06"],
+    ["1945-03", "1945-10"],
+    ["1948-12", "1949-10"],
+    ["1953-08", "1954-05"],
+    ["1957-09", "1958-04"],
+    ["1960-05", "1961-02"],
+    ["1970-01", "1970-11"],
+    ["1973-12", "1975-03"],
+    ["1980-02", "1980-07"],
+    ["1981-08", "1982-11"],
+    ["1990-08", "1991-03"],
+    ["2001-04", "2001-11"],
+    ["2008-01", "2009-06"],
+    ["2020-03", "2020-04"],
+]
 
 
 # --------------------------------------------------------------------------
@@ -1205,6 +1249,37 @@ def build_liquidity_note(sofr_ma5, net_liq_levels, m2_series, previous=None):
 
 
 # --------------------------------------------------------------------------
+# 미국 경기침체 구간 (FRED USREC) — 그래프 배경 음영 표시 전용(점수 미반영)
+# --------------------------------------------------------------------------
+
+def build_recessions(usrec, previous=None):
+    """USREC 월간 0/1 → 연속 1 구간 [[YYYY-MM, YYYY-MM], ...].
+
+    조회 실패(빈 값)면 직전 data.json 의 recessions → 없으면 공식 폴백 순으로 쓴다.
+    """
+    out = []
+    cur = None
+    for day in sorted(usrec or {}):
+        value = usrec[day]
+        ym = str(day)[:7]
+        if value >= 0.5:
+            if cur is None:
+                cur = [ym, ym]
+            else:
+                cur[1] = ym
+        elif cur is not None:
+            out.append(cur)
+            cur = None
+    if cur is not None:
+        out.append(cur)
+    if out:
+        return out
+    if isinstance(previous, list) and previous:
+        return [list(item) for item in previous if isinstance(item, list) and len(item) == 2]
+    return [list(item) for item in USREC_FALLBACK]
+
+
+# --------------------------------------------------------------------------
 # CBOE 일일 거래량 Put/Call Ratio — 표시 전용 참고(위험지수·가중치 미반영)
 # --------------------------------------------------------------------------
 
@@ -1529,6 +1604,24 @@ def main():
         m2_series = {}
         warnings.append(f"M2SL 수집 실패({error})")
         print(f"[WARN] M2SL 수집 실패 → 유동성 참고는 직전 값 유지: {error}")
+
+    # 1-5) FRED USREC(월간 0/1) — 그래프 배경 경기침체 회색 음영·툴팁 표시 전용(점수 미반영).
+    # 실패해도 상태를 degraded 로 바꾸지 않고 직전 recessions / 공식 폴백을 그대로 쓴다.
+    usrec_raw = {}
+    time.sleep(0.4)
+    try:
+        usrec_raw, _ = fetch_fred(USREC_SERIES, api_key)
+        if len(usrec_raw) < 12:
+            raise RuntimeError(f"{USREC_SERIES}: 관측치 {len(usrec_raw)}개로 너무 적음")
+        print(f"[FRED] {USREC_SERIES}: {len(usrec_raw)}건, 최신 {max(usrec_raw)}")
+    except Exception as error:  # noqa: BLE001
+        usrec_raw = {}
+        print(f"[WARN] {USREC_SERIES} 수집 실패 → 직전 경기침체 구간 유지: {error}")
+    recessions = build_recessions(
+        usrec_raw,
+        existing.get("recessions") if isinstance(existing, dict) else None,
+    )
+    print(f"[USREC] 경기침체 {len(recessions)}구간 (마지막 {recessions[-1][0]}~{recessions[-1][1]})")
 
     # 2) VIX / VIX3M: FRED 이력 + CBOE 종가 + Yahoo 최신 종가
     for name, fred_id in (("VIX", "VIXCLS"),):
@@ -1867,6 +1960,8 @@ def main():
             changed = True
         if not changed and (existing.get("cboePcr") or None) != (cboe_pcr or None):
             changed = True
+        if not changed and (existing.get("recessions") or None) != (recessions or None):
+            changed = True
 
     # 6) 신선도 검증 — 실패시키지 않고 경고만 남긴다
     for name, series_id, group, max_delay in FRED_SERIES:
@@ -1931,6 +2026,7 @@ def main():
         "history_start": min(block["observations"][-1][0] for block in payload_series.values()),
         "warnings": warnings,
         "sources": sources,
+        "recessions": recessions,
         "data": payload_series,
     }
 

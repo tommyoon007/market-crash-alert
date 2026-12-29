@@ -540,6 +540,27 @@ p {
 }
 
 
+/* 경기침체 음영 범례 (표시 전용) */
+.chart-legend {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    color: #7f93b1;
+    font-size: 8px;
+    line-height: 1.35;
+}
+
+.chart-legend::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    background: rgba(148, 163, 184, 0.45);
+}
+
+
 /* =========================
    기간 버튼
 ========================= */
