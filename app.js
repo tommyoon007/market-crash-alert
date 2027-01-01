@@ -646,8 +646,16 @@ function getPersistenceLabel(indicator, count) {
 
 
 function getCalibration(id) {
+    // 과거 위험지수를 다시 계산하는 동안에는 그 시점까지의 관측치로 만든 보정값을 먼저 쓴다(미래 정보 차단).
+    if (riskHistoryCalibration && Object.prototype.hasOwnProperty.call(riskHistoryCalibration, id)) {
+        return validCalibration(riskHistoryCalibration[id]);
+    }
     if (!marketData || !marketData.data || !marketData.data[id]) return null;
-    const calibration = marketData.data[id].calibration;
+    return validCalibration(marketData.data[id].calibration);
+}
+
+
+function validCalibration(calibration) {
     if (!calibration || !Array.isArray(calibration.quantiles) || calibration.quantiles.length < 2) {
         return null;
     }
@@ -2453,6 +2461,15 @@ function createCard(
 let riskHistoryCache = null;
 
 
+// 과거 위험지수를 다시 계산하는 동안(computeRiskHistory)에는 그 시점까지 알려진 관측치로 만든
+// 보정값(분위·변화 표준편차)을 쓴다. 평소(null)에는 data.json 의 오늘 기준 보정값을 쓴다.
+let riskHistoryCalibration = null;
+
+const HISTORY_CAL_QUANTILE_POINTS = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99];
+const HISTORY_CAL_MIN_COUNT = 30;
+const HISTORY_CAL_STEPS = [5, 20];
+
+
 // 각 지표에서 "해당 날짜까지 알려진 마지막 값"의 인덱스(최신순 배열 기준).
 function computeAsOfOffsets(gridDates, observations) {
     const offsets = new Array(gridDates.length).fill(null);
@@ -2472,8 +2489,86 @@ function computeAsOfOffsets(gridDates, observations) {
 }
 
 
+function insertSortedValue(sortedValues, value) {
+    let low = 0;
+    let high = sortedValues.length;
+    while (low < high) {
+        const mid = (low + high) >> 1;
+        if (sortedValues[mid] < value) low = mid + 1;
+        else high = mid;
+    }
+    sortedValues.splice(low, 0, value);
+}
+
+
+// collect.py 의 quantile() 과 같은 보간식((n-1)×p 위치를 선형보간).
+function quantileOfSortedValues(sortedValues, probability) {
+    if (!sortedValues.length) return null;
+    if (sortedValues.length === 1) return sortedValues[0];
+    const position = probability * (sortedValues.length - 1);
+    const lower = Math.floor(position);
+    const upper = Math.min(lower + 1, sortedValues.length - 1);
+    const weight = position - lower;
+    return sortedValues[lower] * (1 - weight) + sortedValues[upper] * weight;
+}
+
+
+// 지표 하나의 "그 시점까지의(expanding)" 보정값을 하루씩 늘려 가며 만든다.
+function createHistoryCalibrationTracker(indicator) {
+    const observations = getObservations(indicator.id);
+    const changes = {};
+    for (const step of HISTORY_CAL_STEPS) changes[step] = { sum: 0, squares: 0, count: 0 };
+    return { observations, nextIndex: observations.length - 1, sortedValues: [], changes };
+}
+
+
+// offset(최신순 배열 기준)에 이르기까지, 그날 이미 알려진 관측치를 모두 더한다.
+function addHistoryCalibrationObservations(tracker, offset) {
+    while (tracker.nextIndex >= offset && tracker.nextIndex >= 0) {
+        const index = tracker.nextIndex;
+        tracker.nextIndex -= 1;
+        const value = Number(tracker.observations[index].value);
+        if (!Number.isFinite(value)) continue;
+        insertSortedValue(tracker.sortedValues, value);
+        for (const step of HISTORY_CAL_STEPS) {
+            const previous = tracker.observations[index + step];
+            if (!previous) continue;
+            const previousValue = Number(previous.value);
+            if (!Number.isFinite(previousValue)) continue;
+            const diff = value - previousValue;
+            const stats = tracker.changes[step];
+            stats.sum += diff;
+            stats.squares += diff * diff;
+            stats.count += 1;
+        }
+    }
+}
+
+
+function historyCalibrationFromTracker(tracker) {
+    const count = tracker.sortedValues.length;
+    if (count < HISTORY_CAL_MIN_COUNT) return null;
+    const quantiles = HISTORY_CAL_QUANTILE_POINTS.map(probability => [
+        probability,
+        quantileOfSortedValues(tracker.sortedValues, probability)
+    ]);
+    const change = {};
+    for (const step of HISTORY_CAL_STEPS) {
+        const stats = tracker.changes[step];
+        if (stats.count <= HISTORY_CAL_MIN_COUNT) continue;
+        const mean = stats.sum / stats.count;
+        const variance = Math.max(0, stats.squares / stats.count - mean * mean);
+        change[String(step)] = { mean, std: Math.sqrt(variance) };
+    }
+    return { quantiles, change, count };
+}
+
+
 // 과거 10년의 위험지수를 매일 같은 규칙으로 다시 계산한다.
 // 기기 저장소에 의존하지 않으므로 설치 직후에도 7일·30일 변화가 나온다.
+// 2027-01-01 알파팀 2단계(미래 정보 누수 제거): 과거 날짜의 점수는 오늘의 전체 표본 보정값이 아니라
+// 그날까지 알려진 관측치만으로 다시 계산한 보정값을 쓴다(expanding). 관측치가 30개 미만인 초기 구간은
+// 백분위·속도 없이 절대 임계 구간 점수만 반영한다.
 function computeRiskHistory() {
     if (riskHistoryCache) return riskHistoryCache;
 
@@ -2488,20 +2583,80 @@ function computeRiskHistory() {
 
     const gridDates = grid.map(item => item.date);
     const offsets = {};
+    const trackers = {};
     for (const indicator of INDICATORS) {
         offsets[indicator.id] = computeAsOfOffsets(gridDates, getObservations(indicator.id));
+        trackers[indicator.id] = createHistoryCalibrationTracker(indicator);
     }
 
     const history = [];
 
     for (let index = gridDates.length - 1; index >= 0; index--) {
-        const state = buildRiskState(indicator => offsets[indicator.id][index]);
-        if (state.score === null) continue;
+        const dayCalibration = {};
+        for (const indicator of INDICATORS) {
+            const offset = offsets[indicator.id][index];
+            if (offset === null || offset === undefined) {
+                dayCalibration[indicator.id] = null;
+                continue;
+            }
+            addHistoryCalibrationObservations(trackers[indicator.id], offset);
+            dayCalibration[indicator.id] = historyCalibrationFromTracker(trackers[indicator.id]);
+        }
+        let state;
+        try {
+            riskHistoryCalibration = dayCalibration;
+            state = buildRiskState(indicator => offsets[indicator.id][index]);
+        } finally {
+            riskHistoryCalibration = null;
+        }
+        if (!state || state.score === null) continue;
         history.push({ date: gridDates[index], score: state.score });
     }
 
     riskHistoryCache = history;
     return history;
+}
+
+
+// 과거 이력에서 지표가 빠져 있던 구간 — data.json 에 실제로 있는 첫 관측일로 계산한다.
+function getRiskHistoryCoverage() {
+    const firstObserved = indicator => {
+        const observations = getObservations(indicator.id);
+        return observations.length ? observations[observations.length - 1].date : null;
+    };
+    const startsOf = filter => INDICATORS
+        .filter(filter)
+        .map(indicator => ({ name: indicator.name, date: firstObserved(indicator) }))
+        .filter(item => item.date)
+        .sort((a, b) => a.date.localeCompare(b.date));
+    const credit = startsOf(indicator => indicator.group === "credit");
+    const options = startsOf(indicator => indicator.id.indexOf("OPT_") === 0);
+    return {
+        creditSingleName: credit.length ? credit[0].name : null,
+        creditSingleBefore: credit.length > 1 ? credit[1].date : null,
+        creditAllFrom: credit.length ? credit[credit.length - 1].date : null,
+        creditAllName: credit.length ? credit[credit.length - 1].name : null,
+        optionsFrom: options.length ? options[options.length - 1].date : null,
+        optionsCount: options.length
+    };
+}
+
+
+function riskHistoryCoverageNoteHTML() {
+    const coverage = getRiskHistoryCoverage();
+    const parts = [];
+    if (coverage.creditSingleBefore) {
+        parts.push(`${formatDate(coverage.creditSingleBefore)} 이전 구간은 신용 그룹(가중 38%)이 ${coverage.creditSingleName} 1개 지표만으로 계산됐고`);
+    }
+    if (coverage.creditAllFrom && coverage.creditAllName && coverage.creditAllFrom !== coverage.creditSingleBefore) {
+        parts.push(`${formatDate(coverage.creditAllFrom)} 이전에는 ${coverage.creditAllName}도 빠져 있었으며`);
+    }
+    if (coverage.optionsFrom) {
+        parts.push(`${formatDate(coverage.optionsFrom)} 이전 구간은 옵션 ${coverage.optionsCount}종(풋/콜 비율·IV 스큐)이 시장 그룹에서 빠져 있습니다`);
+    }
+    if (!parts.length) return "";
+    const sentence = parts.length === 1 ? parts[0] : parts.slice(0, -1).join(", ") + ", " + parts[parts.length - 1];
+    return `단, ${sentence}. 이 구간의 점수는 오늘과 지표 구성이 달라 단순 비교할 수 없습니다.`;
 }
 
 
@@ -2552,7 +2707,7 @@ function renderRiskHistoryHTML(score) {
                 <div><span>최근 7일 변화</span><strong>${formatRiskDelta(c7)}</strong></div>
                 <div><span>최근 30일 변화</span><strong>${formatRiskDelta(c30)}</strong></div>
             </div>
-            <p class="risk-history-note">이 기록은 data.json의 10년 이력에 지금과 같은 계산 규칙을 적용해 매번 다시 계산합니다. 기기와 관계없이 같은 값이 보이며, 변화는 폭락 확률이나 매매 신호가 아닙니다.</p>
+            <p class="risk-history-note">이 기록은 data.json의 10년 이력에 지금과 같은 계산 규칙을 적용해 매번 다시 계산합니다. 과거 날짜의 점수는 그날까지 알려진 관측치만으로 분위·변화 표준편차를 다시 계산합니다(미래 정보 미사용). ${riskHistoryCoverageNoteHTML()} 이 점수는 지금의 시장 스트레스를 재는 지표이며, 20년 검증에서 향후 63거래일 수익률과의 상관은 +0.06으로 사실상 0 — 하락을 미리 알려 주는 예측 신호가 아닙니다. 기기와 관계없이 같은 값이 보이며, 변화는 폭락 확률이나 매매 신호가 아닙니다.</p>
         </section>
     `;
 }
@@ -3091,9 +3246,12 @@ function renderRiskPanel() {
                 <div class="risk-method-note">
                     전체 가중치: 신용 38% · 시장 스트레스 37% · 금융여건 15% · 경기침체 신호 10%.
                     지표별 점수는 절대 임계 구간의 0~5점이며, 전체 위험지수는 여기에
-                    5~20년 이력(옵션 지표는 1년 이력) 백분위를 45% 비중으로 더한 기본 점수에
+                    지표별 가용 이력(최대 20년 · 신용 3년 · 옵션 1년) 백분위를 45% 비중으로 더한 기본 점수에
                     5·20관측치 변화 속도로 최대 ±45%를 가감해 만듭니다.
-                    과거 데이터로 정식 백테스트한 예측모형이 아닌 휴리스틱 조기경보 점수입니다.
+                    과거 데이터로 정식 백테스트한 예측모형이 아닌 휴리스틱 조기경보 점수이며,
+                    20년 검증에서 이 점수와 이후 63거래일 수익률의 상관은 +0.06으로 사실상 0이었습니다.
+                    즉 앞으로의 하락을 미리 알려 주는 예측 신호가 아니라 지금 스트레스가 얼마나 큰지 재는 지표이고,
+                    62점 이상 '긴급 경보'도 확률 검증을 거친 기준이 아닌 화면 표시용 임계값입니다.
                 </div>
                 <button
                     class="range-toggle"
